@@ -136,7 +136,8 @@ const config: ExpoConfig = {
       "expo-build-properties",
       {
         android: {
-          buildArchs: ["armeabi-v7a", "arm64-v8a"],
+          // Keep the standalone download compact and fast to build for modern Android phones.
+          buildArchs: ["arm64-v8a"],
           minSdkVersion: 24,
         },
       },
