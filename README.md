@@ -27,8 +27,8 @@ pnpm dev:metro
 
 ## Сборка Android APK
 
-После каждого push в `main` workflow `.github/workflows/build-apk.yml` автоматически создаёт debug APK через Expo prebuild и Gradle. Готовый файл можно скачать в GitHub: откройте вкладку **Actions**, выберите успешный запуск `Build Android APK`, внизу страницы скачайте artifact `radio-bez-naushnikov-debug-apk`, распакуйте архив и установите `app-debug.apk` на Android.
+После каждого push в `main` workflow `.github/workflows/build-apk.yml` автоматически создаёт автономный release APK через Expo prebuild и Gradle. JavaScript-бандл упаковывается внутрь APK, поэтому для запуска не нужен Metro-сервер. Готовый файл можно скачать в GitHub: откройте вкладку **Actions**, выберите успешный запуск `Build Android APK`, внизу страницы скачайте artifact `radio-bez-naushnikov-release-apk`, распакуйте архив и установите `app-release.apk` на Android.
 
-Для релизной публикации в Google Play нужен отдельный подписанный AAB. Для прямой установки на телефон debug APK из Actions подходит для проверки приложения.
+Для публикации в Google Play нужен отдельный production-подписанный AAB. Release APK из Actions предназначен для прямой установки и проверки на телефоне.
 
 Проект не содержит секретных ключей. Радиопотоки принадлежат соответствующим поставщикам.
