@@ -105,6 +105,7 @@ const config: ExpoConfig = {
     favicon: "./assets/images/favicon.png",
   },
   plugins: [
+    "./plugins/with-radio-recorder",
     "expo-asset",
     "expo-router",
     [

@@ -1,0 +1,173 @@
+package expo.modules.radiorecorder
+
+import android.content.Context
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.regex.Pattern
+
+class RadioRecorderModule : Module() {
+  private val executor = Executors.newSingleThreadExecutor()
+  private val lock = Any()
+  private val running = AtomicBoolean(false)
+  private var task: Future<*>? = null
+  private var connection: HttpURLConnection? = null
+  private var currentFile: File? = null
+  private var currentTitle = ""
+  private var currentStation = ""
+  private var startedAt = 0L
+
+  override fun definition() = ModuleDefinition {
+    Name("RadioRecorder")
+
+    AsyncFunction("startRecording") { streamUrl: String, stationName: String ->
+      synchronized(lock) {
+        if (running.get()) throw IllegalStateException("Запись уже идёт")
+        val directory = File(appContext.reactContext.filesDir, "radio-recordings")
+        directory.mkdirs()
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val safeName = stationName.replace(Regex("[^A-Za-z0-9А-Яа-я _-]"), "_").trim().take(48)
+        val file = File(directory, "${safeName.ifEmpty { "radio" }}-$stamp.mp3")
+        currentFile = file
+        currentTitle = ""
+        currentStation = stationName
+        startedAt = System.currentTimeMillis()
+        running.set(true)
+        task = executor.submit { capture(streamUrl, file) }
+        mapOf("uri" to file.toURI().toString())
+      }
+    }
+
+    AsyncFunction("stopRecording") {
+      synchronized(lock) {
+        running.set(false)
+        connection?.disconnect()
+        mapOf("uri" to currentFile?.toURI()?.toString())
+      }
+    }
+
+    AsyncFunction("getStatus") {
+      synchronized(lock) {
+        mapOf(
+          "recording" to running.get(),
+          "uri" to currentFile?.toURI()?.toString(),
+          "title" to currentTitle,
+          "startedAt" to startedAt,
+        )
+      }
+    }
+
+    AsyncFunction("listRecordings") {
+      val directory = File(appContext.reactContext.filesDir, "radio-recordings")
+      directory.listFiles()
+        ?.filter { it.isFile && it.extension.equals("mp3", ignoreCase = true) }
+        ?.sortedByDescending { it.lastModified() }
+        ?.map { file ->
+          mapOf(
+            "uri" to file.toURI().toString(),
+            "name" to file.nameWithoutExtension,
+            "title" to "Запись эфира",
+            "station" to currentStation,
+            "size" to file.length(),
+            "createdAt" to file.lastModified(),
+          )
+        }
+        ?: emptyList()
+    }
+
+    AsyncFunction("deleteRecording") { uri: String ->
+      val file = File(URL(uri).toURI())
+      val directory = File(appContext.reactContext.filesDir, "radio-recordings").canonicalFile
+      if (file.canonicalFile.parentFile != directory) {
+        throw IllegalArgumentException("Недопустимый путь записи")
+      }
+      file.delete()
+      null
+    }
+  }
+
+  private fun capture(streamUrl: String, file: File) {
+    var input: BufferedInputStream? = null
+    var output: FileOutputStream? = null
+    try {
+      val url = URL(streamUrl)
+      val http = (url.openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15000
+        readTimeout = 30000
+        requestProperty("Icy-MetaData", "1")
+        requestProperty("User-Agent", "RadioBezNaushnikov/1.0")
+      }
+      synchronized(lock) { connection = http }
+      http.connect()
+      val metaInt = http.getHeaderFieldInt("icy-metaint", 0)
+      input = BufferedInputStream(http.inputStream, 32 * 1024)
+      output = FileOutputStream(file)
+      val buffer = ByteArray(16 * 1024)
+      var audioLeft = if (metaInt > 0) metaInt else Int.MAX_VALUE
+      var wroteAudio = false
+
+      while (running.get()) {
+        val wanted = minOf(buffer.size, audioLeft)
+        val read = input.read(buffer, 0, wanted)
+        if (read < 0) break
+        if (read > 0) {
+          output.write(buffer, 0, read)
+          wroteAudio = true
+          audioLeft -= read
+        }
+        if (audioLeft == 0 && metaInt > 0) {
+          val metadataLength = input.read()
+          if (metadataLength < 0) break
+          val metadata = ByteArray(metadataLength * 16)
+          readFully(input, metadata)
+          val title = parseTitle(String(metadata, Charsets.ISO_8859_1))
+          if (title.isNotEmpty()) {
+            synchronized(lock) {
+              if (currentTitle.isEmpty()) currentTitle = title
+              else if (wroteAudio && title != currentTitle) {
+                currentTitle = title
+                running.set(false)
+              }
+            }
+          }
+          audioLeft = metaInt
+        }
+      }
+      output.flush()
+    } catch (_: Exception) {
+      // A stopped stream or a station disconnect closes the recording gracefully.
+    } finally {
+      try { output?.close() } catch (_: Exception) {}
+      try { input?.close() } catch (_: Exception) {}
+      synchronized(lock) {
+        connection?.disconnect()
+        connection = null
+        running.set(false)
+      }
+    }
+  }
+
+  private fun readFully(input: BufferedInputStream, target: ByteArray) {
+    var offset = 0
+    while (offset < target.size && running.get()) {
+      val read = input.read(target, offset, target.size - offset)
+      if (read < 0) break
+      offset += read
+    }
+  }
+
+  private fun parseTitle(metadata: String): String {
+    val match = Pattern.compile("StreamTitle='([^']*)'", Pattern.CASE_INSENSITIVE).matcher(metadata)
+    return if (match.find()) match.group(1)?.trim().orEmpty() else ""
+  }
+}
