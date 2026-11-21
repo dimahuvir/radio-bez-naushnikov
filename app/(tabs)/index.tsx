@@ -39,7 +39,7 @@ type Filter = "all" | "favorites";
 
 export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
-  const [favorites, setFavorites] = useState<string[]>(["radio-paradise"]);
+  const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
   const [filter, setFilter] = useState<Filter>("all");
   const [volume, setVolume] = useState(0.8);
   const [hasStarted, setHasStarted] = useState(false);

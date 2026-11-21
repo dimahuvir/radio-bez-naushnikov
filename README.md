@@ -6,7 +6,8 @@ Android-приложение интернет-радио на Expo / React Nativ
 
 ## Что умеет
 
-- каталог станций: Radio Paradise, Groove Salad и DEF CON Radio;
+- каталог станций: I♥ US Only Rap, Radio Paradise, Groove Salad и DEF CON Radio;
+- отдельный поток I♥ US Only Rap с современными US-rap, trap и hip-hop;
 - запуск и остановка выбранного потока;
 - вывод через динамик и бейдж `ON SPEAKER`;
 - пошаговое управление громкостью;
@@ -24,6 +25,8 @@ pnpm dev:metro
 ```
 
 Для web-просмотра откройте Preview проекта. Для нативного Android-плеера используйте Android build из Dashboard и установите полученный APK на устройство. Некоторые станции могут временно менять URL или ограничивать доступ по региону.
+
+Поток I♥ US Only Rap подключён по официальному MP3-адресу, опубликованному I Love Music. Приложение не копирует и не хранит музыкальные файлы, а только воспроизводит эфир вещателя. Поэтому новые и популярные треки появляются автоматически по расписанию самой станции. Источники: https://ilovemusic.de/iloveusonlyrapradio и https://ilovemusic.de/streams.
 
 ## Сборка Android APK
 

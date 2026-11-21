@@ -11,6 +11,16 @@ export type RadioStation = {
 
 export const RADIO_STATIONS: RadioStation[] = [
   {
+    id: "us-only-rap-radio",
+    name: "I♥ US Only Rap",
+    shortName: "RAP",
+    genre: "Rap · Trap",
+    description: "Современный US-rap, trap и hip-hop 24/7 от I Love Music.",
+    location: "I Love Music",
+    streamUrl: "https://play.ilovemusic.de/ilm_iloveusonlyrapradio/",
+    accent: "#FF6B8A",
+  },
+  {
     id: "radio-paradise",
     name: "Radio Paradise",
     shortName: "RP",
