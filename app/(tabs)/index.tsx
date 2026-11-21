@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -43,6 +44,9 @@ export default function HomeScreen() {
   const [filter, setFilter] = useState<Filter>("all");
   const [volume, setVolume] = useState(0.8);
   const [hasStarted, setHasStarted] = useState(false);
+  const [waveAnimations] = useState(() =>
+    Array.from({ length: 12 }, () => new Animated.Value(0.45)),
+  );
 
   const player = useAudioPlayer(null, {
     updateInterval: 500,
@@ -86,6 +90,38 @@ export default function HomeScreen() {
   const isBuffering = status.isBuffering || (hasStarted && !status.isLoaded && !status.error);
   const hasError = Boolean(status.error);
 
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval> | undefined;
+
+    if (isPlaying) {
+      const animateWave = () => {
+        waveAnimations.forEach((value, index) => {
+          Animated.timing(value, {
+            toValue: 0.35 + Math.random() * (index % 3 === 0 ? 1.3 : 0.9),
+            duration: 150 + Math.round(Math.random() * 180),
+            useNativeDriver: true,
+          }).start();
+        });
+      };
+
+      animateWave();
+      interval = setInterval(animateWave, 210);
+    } else {
+      waveAnimations.forEach((value) => {
+        Animated.timing(value, {
+          toValue: 0.5,
+          duration: 220,
+          useNativeDriver: true,
+        }).start();
+      });
+    }
+
+    return () => {
+      if (interval) clearInterval(interval);
+      waveAnimations.forEach((value) => value.stopAnimation());
+    };
+  }, [isPlaying, waveAnimations]);
+
   const toggleFavorite = (stationId: string) => {
     setFavorites((current) =>
       current.includes(stationId)
@@ -96,10 +132,10 @@ export default function HomeScreen() {
 
   const selectStation = (station: RadioStation) => {
     setSelectedStation(station);
-    setHasStarted(false);
-    if (isPlaying) {
-      player.pause();
-    }
+    setHasStarted(true);
+    player.replace(station.streamUrl);
+    setPlayerVolume(player, volume);
+    player.play();
   };
 
   const startPlayback = () => {
@@ -156,7 +192,7 @@ export default function HomeScreen() {
 
           <View style={styles.waveRow} accessibilityLabel="Визуализация радиосигнала">
             {[10, 18, 28, 15, 36, 20, 42, 24, 33, 16, 29, 12].map((height, index) => (
-              <View
+              <Animated.View
                 key={`${height}-${index}`}
                 style={[
                   styles.waveBar,
@@ -164,6 +200,7 @@ export default function HomeScreen() {
                     height,
                     backgroundColor: isPlaying ? COLORS.teal : COLORS.border,
                     opacity: isPlaying ? 0.75 + (index % 3) * 0.08 : 1,
+                    transform: [{ scaleY: waveAnimations[index] }],
                   },
                 ]}
               />
