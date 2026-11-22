@@ -104,8 +104,8 @@ class RadioRecorderModule : Module() {
       val http = (url.openConnection() as HttpURLConnection).apply {
         connectTimeout = 15000
         readTimeout = 30000
-        requestProperty("Icy-MetaData", "1")
-        requestProperty("User-Agent", "RadioBezNaushnikov/1.0")
+        setRequestProperty("Icy-MetaData", "1")
+        setRequestProperty("User-Agent", "RadioBezNaushnikov/1.0")
       }
       synchronized(lock) { connection = http }
       http.connect()
