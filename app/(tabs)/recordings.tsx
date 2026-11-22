@@ -138,6 +138,18 @@ export default function RecordingsScreen() {
           <MaterialIcons name="folder" size={28} color={COLORS.teal} />
         </View>
 
+        <View style={styles.folderCard}>
+          <View style={styles.folderIcon}>
+            <MaterialIcons name="folder-open" size={27} color={COLORS.teal} />
+          </View>
+          <View style={styles.folderTextWrap}>
+            <Text style={styles.folderLabel}>ПАПКА ЗАПИСЕЙ</Text>
+            <Text style={styles.folderName}>radio-recordings</Text>
+            <Text style={styles.folderHint}>Все записи эфира сохраняются сюда</Text>
+          </View>
+          <Text style={styles.folderCount}>{recordings.length}</Text>
+        </View>
+
         <View style={styles.heroCard}>
           <View style={styles.heroTopRow}>
             <View style={styles.recordBadge}>
@@ -169,7 +181,7 @@ export default function RecordingsScreen() {
 
         <View style={styles.sectionHeader}>
           <View>
-            <Text style={styles.sectionLabel}>ЛОКАЛЬНАЯ ПАПКА</Text>
+            <Text style={styles.sectionLabel}>СОДЕРЖИМОЕ ПАПКИ</Text>
             <Text style={styles.sectionTitle}>Сохранённые записи</Text>
           </View>
           <Text style={styles.count}>{recordings.length}</Text>
@@ -209,6 +221,13 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" },
   eyebrow: { color: COLORS.teal, fontSize: 11, fontWeight: "800", letterSpacing: 1.8 },
   title: { color: COLORS.text, fontSize: 34, fontWeight: "800", letterSpacing: -1.2, marginTop: 5 },
+  folderCard: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: COLORS.panel, borderRadius: 18, borderWidth: 1, borderColor: COLORS.border, padding: 13 },
+  folderIcon: { width: 48, height: 48, borderRadius: 15, backgroundColor: COLORS.panelRaised, alignItems: "center", justifyContent: "center" },
+  folderTextWrap: { flex: 1 },
+  folderLabel: { color: COLORS.muted, fontSize: 9, fontWeight: "800", letterSpacing: 1.3 },
+  folderName: { color: COLORS.text, fontSize: 14, fontWeight: "800", marginTop: 3 },
+  folderHint: { color: COLORS.muted, fontSize: 10, marginTop: 3 },
+  folderCount: { color: COLORS.teal, fontSize: 20, fontWeight: "800", paddingHorizontal: 4 },
   heroCard: { backgroundColor: COLORS.panel, borderRadius: 26, borderWidth: 1, borderColor: COLORS.border, padding: 20, shadowColor: "#000", shadowOpacity: 0.22, shadowRadius: 18, shadowOffset: { width: 0, height: 10 }, elevation: 6 },
   heroTopRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   recordBadge: { flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 20, backgroundColor: "#174C5A", paddingHorizontal: 10, paddingVertical: 6 },
