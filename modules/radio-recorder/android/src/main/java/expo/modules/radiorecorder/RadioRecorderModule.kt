@@ -17,6 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 
 class RadioRecorderModule : Module() {
+  private companion object {
+    const val EXTRA_RECORDING_AFTER_TITLE_CHANGE_MS = 10_000L
+  }
+
   private val executor = Executors.newSingleThreadExecutor()
   private val lock = Any()
   private val running = AtomicBoolean(false)
@@ -137,14 +141,29 @@ class RadioRecorderModule : Module() {
           val metadata = ByteArray(metadataLength * 16)
           readFully(input, metadata)
           val title = parseTitle(String(metadata, Charsets.ISO_8859_1))
+          var shouldStopAfterTitleChange = false
           if (title.isNotEmpty()) {
             synchronized(lock) {
               if (currentTitle.isEmpty()) currentTitle = title
               else if (wroteAudio && title != currentTitle) {
                 currentTitle = title
-                running.set(false)
+                shouldStopAfterTitleChange = true
               }
             }
+          }
+          if (shouldStopAfterTitleChange) {
+            // Дослушиваем ещё 10 секунд после смены трека, затем завершаем файл.
+            // Проверяем running короткими интервалами, чтобы ручная остановка сработала сразу.
+            val deadline = System.currentTimeMillis() + EXTRA_RECORDING_AFTER_TITLE_CHANGE_MS
+            while (running.get() && System.currentTimeMillis() < deadline) {
+              try {
+                Thread.sleep(100)
+              } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+              }
+            }
+            if (running.get()) running.set(false)
           }
           audioLeft = metaInt
         }
