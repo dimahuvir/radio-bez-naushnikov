@@ -27,13 +27,19 @@ class RadioRecorderModule : Module() {
   private var currentStation = ""
   private var startedAt = 0L
 
+  private fun recordingsDirectory(): File {
+    val context = appContext.reactContext
+      ?: throw IllegalStateException("Android context недоступен")
+    return File(context.filesDir, "radio-recordings")
+  }
+
   override fun definition() = ModuleDefinition {
     Name("RadioRecorder")
 
     AsyncFunction("startRecording") { streamUrl: String, stationName: String ->
       synchronized(lock) {
         if (running.get()) throw IllegalStateException("Запись уже идёт")
-        val directory = File(appContext.reactContext.filesDir, "radio-recordings")
+        val directory = recordingsDirectory()
         directory.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val safeName = stationName.replace(Regex("[^A-Za-z0-9А-Яа-я _-]"), "_").trim().take(48)
@@ -52,13 +58,13 @@ class RadioRecorderModule : Module() {
       synchronized(lock) {
         running.set(false)
         connection?.disconnect()
-        mapOf("uri" to currentFile?.toURI()?.toString())
+        mapOf<String, Any?>("uri" to currentFile?.toURI()?.toString())
       }
     }
 
     AsyncFunction("getStatus") {
       synchronized(lock) {
-        mapOf(
+        mapOf<String, Any?>(
           "recording" to running.get(),
           "uri" to currentFile?.toURI()?.toString(),
           "title" to currentTitle,
@@ -68,12 +74,12 @@ class RadioRecorderModule : Module() {
     }
 
     AsyncFunction("listRecordings") {
-      val directory = File(appContext.reactContext.filesDir, "radio-recordings")
+      val directory = recordingsDirectory()
       directory.listFiles()
         ?.filter { it.isFile && it.extension.equals("mp3", ignoreCase = true) }
         ?.sortedByDescending { it.lastModified() }
         ?.map { file ->
-          mapOf(
+          mapOf<String, Any?>(
             "uri" to file.toURI().toString(),
             "name" to file.nameWithoutExtension,
             "title" to "Запись эфира",
@@ -82,12 +88,12 @@ class RadioRecorderModule : Module() {
             "createdAt" to file.lastModified(),
           )
         }
-        ?: emptyList()
+        ?: emptyList<Map<String, Any?>>()
     }
 
     AsyncFunction("deleteRecording") { uri: String ->
       val file = File(URL(uri).toURI())
-      val directory = File(appContext.reactContext.filesDir, "radio-recordings").canonicalFile
+      val directory = recordingsDirectory().canonicalFile
       if (file.canonicalFile.parentFile != directory) {
         throw IllegalArgumentException("Недопустимый путь записи")
       }
