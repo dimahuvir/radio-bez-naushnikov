@@ -36,6 +36,13 @@ export default function TabLayout() {
           tabBarIcon: ({ color }) => <IconSymbol size={28} name="radio.fill" color={color} />,
         }}
       />
+      <Tabs.Screen
+        name="recordings"
+        options={{
+          title: "Записи",
+          tabBarIcon: ({ color }) => <IconSymbol size={28} name="folder.fill" color={color} />,
+        }}
+      />
     </Tabs>
   );
 }

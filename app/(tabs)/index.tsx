@@ -8,6 +8,7 @@ import {
   View,
 } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   setAudioModeAsync,
   useAudioPlayer,
@@ -17,7 +18,6 @@ import {
 
 import { RADIO_STATIONS, type RadioStation } from "@/constants/stations";
 import { ScreenContainer } from "@/components/screen-container";
-import { getRadioRecorder, type RadioRecording } from "@/modules/radio-recorder";
 
 const COLORS = {
   background: "#081B33",
@@ -32,6 +32,7 @@ const COLORS = {
 };
 
 const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1];
+const SELECTED_STATION_KEY = "radio-selected-station";
 
 function setPlayerVolume(player: AudioPlayer, value: number) {
   Reflect.set(player, "volume", value);
@@ -39,27 +40,12 @@ function setPlayerVolume(player: AudioPlayer, value: number) {
 
 type Filter = "all" | "favorites";
 
-function formatDuration(startedAt: number) {
-  if (!startedAt) return "00:00";
-  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-function formatFileSize(bytes: number) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
-}
-
 export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
   const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
   const [filter, setFilter] = useState<Filter>("all");
   const [volume, setVolume] = useState(0.8);
   const [hasStarted, setHasStarted] = useState(false);
-  const [recordings, setRecordings] = useState<RadioRecording[]>([]);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingStartedAt, setRecordingStartedAt] = useState(0);
-  const [recordingMessage, setRecordingMessage] = useState("");
   const [waveAnimations] = useState(() =>
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
   );
@@ -106,79 +92,6 @@ export default function HomeScreen() {
   const isBuffering = status.isBuffering || (hasStarted && !status.isLoaded && !status.error);
   const hasError = Boolean(status.error);
 
-  const refreshRecordings = async () => {
-    const recorder = getRadioRecorder();
-    if (!recorder) return;
-    setRecordings(await recorder.listRecordings());
-  };
-
-  useEffect(() => {
-    const initialRefresh = setTimeout(() => void refreshRecordings(), 0);
-    const timer = setInterval(async () => {
-      const recorder = getRadioRecorder();
-      if (!recorder) return;
-      const next = await recorder.getStatus();
-      setIsRecording(next.recording);
-      setRecordingStartedAt(next.startedAt);
-      if (!next.recording && isRecording) {
-        setRecordingStartedAt(0);
-        setRecordingMessage("Запись сохранена после окончания песни");
-        void refreshRecordings();
-      }
-    }, 1000);
-    return () => {
-      clearTimeout(initialRefresh);
-      clearInterval(timer);
-    };
-  }, [isRecording]);
-
-  const startRecording = async () => {
-    const recorder = getRadioRecorder();
-    if (!recorder) {
-      setRecordingMessage("Запись доступна в автономном Android APK");
-      return;
-    }
-    try {
-      const result = await recorder.startRecording(selectedStation.streamUrl, selectedStation.name);
-      const status = await recorder.getStatus();
-      setIsRecording(true);
-      setRecordingStartedAt(status.startedAt || Date.now());
-      setRecordingMessage(`Файл создаётся: ${result.uri.split("/").pop() ?? "запись.mp3"}`);
-    } catch (error) {
-      setRecordingMessage(error instanceof Error ? error.message : "Не удалось начать запись");
-    }
-  };
-
-  const stopRecording = async () => {
-    const recorder = getRadioRecorder();
-    if (!recorder) return;
-    await recorder.stopRecording();
-    setIsRecording(false);
-    setRecordingStartedAt(0);
-    setRecordingMessage("Запись остановлена и сохранена");
-    setTimeout(() => void refreshRecordings(), 250);
-  };
-
-  const playRecording = (recording: RadioRecording) => {
-    setSelectedStation({
-      ...selectedStation,
-      name: recording.name,
-      streamUrl: recording.uri,
-      description: "Локальная запись эфира",
-    });
-    player.replace(recording.uri);
-    setPlayerVolume(player, volume);
-    player.play();
-    setHasStarted(true);
-  };
-
-  const deleteRecording = async (recording: RadioRecording) => {
-    const recorder = getRadioRecorder();
-    if (!recorder) return;
-    await recorder.deleteRecording(recording.uri);
-    await refreshRecordings();
-  };
-
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
 
@@ -221,6 +134,7 @@ export default function HomeScreen() {
 
   const selectStation = (station: RadioStation) => {
     setSelectedStation(station);
+    void AsyncStorage.setItem(SELECTED_STATION_KEY, station.id);
     setHasStarted(true);
     player.replace(station.streamUrl);
     setPlayerVolume(player, volume);
@@ -350,46 +264,6 @@ export default function HomeScreen() {
           <Text style={styles.speakerHint}>Звук направлен на основной динамик телефона.</Text>
         </View>
 
-        <View style={styles.recordingPanel}>
-          <View style={styles.controlHeader}>
-            <View>
-              <Text style={styles.sectionLabel}>ЗАПИСЬ ЭФИРА</Text>
-              <Text style={styles.recordingTitle}>{isRecording ? formatDuration(recordingStartedAt) : "Сохрани песню"}</Text>
-            </View>
-            <MaterialIcons name={isRecording ? "fiber-manual-record" : "radio"} size={24} color={isRecording ? COLORS.danger : COLORS.teal} />
-          </View>
-          <Text style={styles.recordingHint}>
-            {isRecording ? "Остановится автоматически при смене названия песни" : "Запись сохраняется без микрофона, прямо из потока"}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={isRecording ? "Остановить запись" : "Начать запись эфира"}
-            onPress={isRecording ? stopRecording : startRecording}
-            style={({ pressed }) => [styles.recordButton, isRecording && styles.recordButtonActive, pressed && styles.pressed]}
-          >
-            <MaterialIcons name={isRecording ? "stop" : "fiber-manual-record"} size={21} color={COLORS.text} />
-            <Text style={styles.recordButtonText}>{isRecording ? "ОСТАНОВИТЬ ЗАПИСЬ" : "НАЧАТЬ ЗАПИСЬ"}</Text>
-          </Pressable>
-          {!!recordingMessage && <Text style={styles.recordingMessage}>{recordingMessage}</Text>}
-          {recordings.length > 0 && (
-            <View style={styles.recordingsList}>
-              {recordings.slice(0, 5).map((recording) => (
-                <View key={recording.uri} style={styles.recordingRow}>
-                  <Pressable onPress={() => playRecording(recording)} style={styles.recordingInfo}>
-                    <MaterialIcons name="audiotrack" size={20} color={COLORS.teal} />
-                    <View style={styles.recordingTextWrap}>
-                      <Text numberOfLines={1} style={styles.recordingName}>{recording.name}</Text>
-                      <Text style={styles.recordingMeta}>{formatFileSize(recording.size)}</Text>
-                    </View>
-                  </Pressable>
-                  <Pressable onPress={() => void deleteRecording(recording)} hitSlop={8} style={styles.deleteButton}>
-                    <MaterialIcons name="delete-outline" size={21} color={COLORS.muted} />
-                  </Pressable>
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
 
         <View style={styles.catalogHeader}>
           <View>
@@ -643,89 +517,6 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     fontSize: 11,
     marginTop: 10,
-  },
-  recordingPanel: {
-    borderRadius: 20,
-    backgroundColor: "#0A2340",
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
-  },
-  recordingTitle: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: "800",
-    marginTop: 3,
-  },
-  recordingHint: {
-    color: COLORS.muted,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 8,
-  },
-  recordButton: {
-    minHeight: 48,
-    marginTop: 12,
-    borderRadius: 14,
-    backgroundColor: COLORS.panelRaised,
-    borderWidth: 1,
-    borderColor: COLORS.teal,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-  },
-  recordButtonActive: {
-    backgroundColor: "#7A2944",
-    borderColor: COLORS.danger,
-  },
-  recordButtonText: {
-    color: COLORS.text,
-    fontSize: 12,
-    fontWeight: "900",
-    letterSpacing: 0.5,
-  },
-  recordingMessage: {
-    color: COLORS.tealSoft,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 9,
-  },
-  recordingsList: {
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    marginTop: 13,
-  },
-  recordingRow: {
-    minHeight: 52,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  recordingInfo: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 9,
-    paddingVertical: 8,
-  },
-  recordingTextWrap: {
-    flex: 1,
-  },
-  recordingName: {
-    color: COLORS.text,
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  recordingMeta: {
-    color: COLORS.muted,
-    fontSize: 10,
-    marginTop: 2,
-  },
-  deleteButton: {
-    padding: 8,
   },
   catalogHeader: {
     flexDirection: "row",

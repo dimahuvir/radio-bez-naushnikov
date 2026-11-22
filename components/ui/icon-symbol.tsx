@@ -8,6 +8,7 @@ import { OpaqueColorValue, type StyleProp, type TextStyle } from "react-native";
 type IconSymbolName =
   | "house.fill"
   | "radio.fill"
+  | "folder.fill"
   | "paperplane.fill"
   | "chevron.left.forwardslash.chevron.right"
   | "chevron.right";
@@ -15,6 +16,7 @@ type IconSymbolName =
 const MAPPING = {
   "house.fill": "home",
   "radio.fill": "radio",
+  "folder.fill": "folder",
   "paperplane.fill": "send",
   "chevron.left.forwardslash.chevron.right": "code",
   "chevron.right": "chevron-right",
