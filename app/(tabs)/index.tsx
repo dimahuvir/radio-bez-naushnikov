@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
@@ -33,12 +34,29 @@ const COLORS = {
 
 const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1, 1.2];
 const SELECTED_STATION_KEY = "radio-selected-station";
+const CUSTOM_STATIONS_KEY = "radio-custom-stations";
 
 function setPlayerVolume(player: AudioPlayer, value: number) {
   Reflect.set(player, "volume", value);
 }
 
 type Filter = "all" | "favorites";
+
+async function checkStreamAvailability(streamUrl: string) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(streamUrl, {
+      method: "GET",
+      headers: { Range: "bytes=0-1" },
+      signal: controller.signal,
+    });
+    return response.ok || response.status === 206;
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+}
 
 export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
@@ -47,6 +65,14 @@ export default function HomeScreen() {
   // 1.2 — усиленный программный уровень, если его поддерживает аудиодрайвер.
   const [volume, setVolume] = useState(1.2);
   const [hasStarted, setHasStarted] = useState(false);
+  const [customStations, setCustomStations] = useState<RadioStation[]>([]);
+  const [isAddFormOpen, setIsAddFormOpen] = useState(false);
+  const [newStationName, setNewStationName] = useState("");
+  const [newStationCountry, setNewStationCountry] = useState("");
+  const [newStationFlag, setNewStationFlag] = useState("");
+  const [newStationUrl, setNewStationUrl] = useState("");
+  const [stationFormMessage, setStationFormMessage] = useState("");
+  const [isCheckingStation, setIsCheckingStation] = useState(false);
   const [waveAnimations] = useState(() =>
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
   );
@@ -69,6 +95,23 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
+    const loadCustomStations = async () => {
+      const saved = await AsyncStorage.getItem(CUSTOM_STATIONS_KEY);
+      if (!saved) return;
+      try {
+        const parsed = JSON.parse(saved) as RadioStation[];
+        setCustomStations(parsed);
+        const selectedId = await AsyncStorage.getItem(SELECTED_STATION_KEY);
+        const savedStation = parsed.find((station) => station.id === selectedId);
+        if (savedStation) setSelectedStation(savedStation);
+      } catch {
+        setStationFormMessage("Не удалось загрузить пользовательские станции");
+      }
+    };
+    void loadCustomStations();
+  }, []);
+
+  useEffect(() => {
     setPlayerVolume(player, volume);
   }, [player, volume]);
 
@@ -81,13 +124,12 @@ export default function HomeScreen() {
     return () => player.setActiveForLockScreen(false);
   }, [player, selectedStation]);
 
-  const visibleStations = useMemo(
-    () =>
-      RADIO_STATIONS.filter((station) =>
-        filter === "favorites" ? favorites.includes(station.id) : true,
-      ),
-    [favorites, filter],
-  );
+  const visibleStations = useMemo(() => {
+    const stations = [...RADIO_STATIONS, ...customStations];
+    return stations.filter((station) =>
+      filter === "favorites" ? favorites.includes(station.id) : true,
+    );
+  }, [customStations, favorites, filter]);
 
   const isPlaying = status.playing;
   const isBuffering = status.isBuffering || (hasStarted && !status.isLoaded && !status.error);
@@ -158,6 +200,65 @@ export default function HomeScreen() {
 
   const toggleMute = () => {
     setVolume((current) => (current === 0 ? 1.2 : 0));
+  };
+
+  const resetStationForm = () => {
+    setNewStationName("");
+    setNewStationCountry("");
+    setNewStationFlag("");
+    setNewStationUrl("");
+    setStationFormMessage("");
+    setIsAddFormOpen(false);
+  };
+
+  const addCustomStation = async () => {
+    const name = newStationName.trim();
+    const country = newStationCountry.trim();
+    const streamUrl = newStationUrl.trim();
+    if (!name || !country || !streamUrl) {
+      setStationFormMessage("Заполни название, страну и ссылку на поток");
+      return;
+    }
+    try {
+      const parsedUrl = new URL(streamUrl);
+      if (!/^https?:$/.test(parsedUrl.protocol)) throw new Error("protocol");
+    } catch {
+      setStationFormMessage("Ссылка должна начинаться с http:// или https://");
+      return;
+    }
+
+    setIsCheckingStation(true);
+    setStationFormMessage("Проверяю доступность потока…");
+    try {
+      if (!(await checkStreamAvailability(streamUrl))) {
+        setStationFormMessage("Поток не ответил. Проверь ссылку и попробуй ещё раз");
+        return;
+      }
+      const station: RadioStation = {
+        id: `custom-${Date.now()}`,
+        name,
+        shortName: name.slice(0, 3).toUpperCase(),
+        genre: "Моя станция",
+        description: `Пользовательская станция · ${country}`,
+        location: country,
+        countryFlag: newStationFlag.trim() || "🌐",
+        streamUrl,
+        accent: "#C58BFF",
+      };
+      const nextStations = [...customStations, station];
+      await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
+      setCustomStations(nextStations);
+      setStationFormMessage("Станция добавлена и доступна для прослушивания");
+      setIsAddFormOpen(false);
+      setNewStationName("");
+      setNewStationCountry("");
+      setNewStationFlag("");
+      setNewStationUrl("");
+    } catch {
+      setStationFormMessage("Не удалось проверить поток. Нужна рабочая интернет-ссылка");
+    } finally {
+      setIsCheckingStation(false);
+    }
   };
 
   const statusLabel = hasError
@@ -282,6 +383,14 @@ export default function HomeScreen() {
             <Text style={styles.catalogTitle}>Выбери волну</Text>
           </View>
           <View style={styles.filterRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Добавить свою радиостанцию"
+              onPress={() => setIsAddFormOpen((open) => !open)}
+              style={[styles.addStationButton, isAddFormOpen && styles.filterButtonActive]}
+            >
+              <MaterialIcons name="add" size={16} color={COLORS.teal} />
+            </Pressable>
             {(["all", "favorites"] as Filter[]).map((item) => (
               <Pressable
                 key={item}
@@ -295,6 +404,61 @@ export default function HomeScreen() {
             ))}
           </View>
         </View>
+
+        {isAddFormOpen && (
+          <View style={styles.addStationCard}>
+            <Text style={styles.addStationTitle}>Добавить свою волну</Text>
+            <Text style={styles.addStationHint}>Поток проверится перед сохранением</Text>
+            <TextInput
+              value={newStationName}
+              onChangeText={setNewStationName}
+              placeholder="Название радио"
+              placeholderTextColor={COLORS.muted}
+              style={styles.stationInput}
+            />
+            <View style={styles.stationInputRow}>
+              <TextInput
+                value={newStationCountry}
+                onChangeText={setNewStationCountry}
+                placeholder="Страна, например Греция"
+                placeholderTextColor={COLORS.muted}
+                style={[styles.stationInput, styles.stationCountryInput]}
+              />
+              <TextInput
+                value={newStationFlag}
+                onChangeText={setNewStationFlag}
+                placeholder="🇬🇷"
+                placeholderTextColor={COLORS.muted}
+                style={[styles.stationInput, styles.stationFlagInput]}
+                maxLength={4}
+              />
+            </View>
+            <TextInput
+              value={newStationUrl}
+              onChangeText={setNewStationUrl}
+              placeholder="https://... поток MP3/AAC"
+              placeholderTextColor={COLORS.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={styles.stationInput}
+            />
+            <View style={styles.addStationActions}>
+              <Pressable onPress={resetStationForm} style={styles.cancelButton}>
+                <Text style={styles.cancelButtonText}>Отмена</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void addCustomStation()}
+                disabled={isCheckingStation}
+                style={[styles.saveStationButton, isCheckingStation && styles.disabledButton]}
+              >
+                <MaterialIcons name="wifi" size={17} color={COLORS.background} />
+                <Text style={styles.saveStationButtonText}>{isCheckingStation ? "ПРОВЕРКА…" : "ПРОВЕРИТЬ И ДОБАВИТЬ"}</Text>
+              </Pressable>
+            </View>
+            {!!stationFormMessage && <Text style={styles.stationFormMessage}>{stationFormMessage}</Text>}
+          </View>
+        )}
 
         <View style={styles.stationList}>
           {visibleStations.length === 0 ? (
@@ -538,6 +702,98 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     gap: 12,
     marginTop: 2,
+  },
+  addStationButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  addStationCard: {
+    borderRadius: 20,
+    backgroundColor: COLORS.panel,
+    borderWidth: 1,
+    borderColor: COLORS.teal,
+    padding: 15,
+    gap: 9,
+  },
+  addStationTitle: {
+    color: COLORS.text,
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  addStationHint: {
+    color: COLORS.muted,
+    fontSize: 11,
+    marginTop: -4,
+  },
+  stationInputRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  stationInput: {
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    color: COLORS.text,
+    paddingHorizontal: 12,
+    fontSize: 12,
+  },
+  stationCountryInput: {
+    flex: 1,
+  },
+  stationFlagInput: {
+    width: 58,
+    textAlign: "center",
+    paddingHorizontal: 4,
+    fontSize: 19,
+  },
+  addStationActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  cancelButton: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelButtonText: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  saveStationButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: COLORS.teal,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+  },
+  disabledButton: {
+    opacity: 0.55,
+  },
+  saveStationButtonText: {
+    color: COLORS.background,
+    fontSize: 10,
+    fontWeight: "900",
+  },
+  stationFormMessage: {
+    color: COLORS.tealSoft,
+    fontSize: 11,
+    lineHeight: 16,
   },
   catalogTitle: {
     color: COLORS.text,
