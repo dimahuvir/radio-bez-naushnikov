@@ -35,6 +35,7 @@ const COLORS = {
 const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1, 1.2];
 const SELECTED_STATION_KEY = "radio-selected-station";
 const CUSTOM_STATIONS_KEY = "radio-custom-stations";
+const RADIO_BROWSER_API = "https://all.api.radio-browser.info";
 
 function setPlayerVolume(player: AudioPlayer, value: number) {
   Reflect.set(player, "volume", value);
@@ -58,6 +59,30 @@ async function checkStreamAvailability(streamUrl: string) {
   }
 }
 
+type DirectoryCountry = {
+  name: string;
+  countrycode: string;
+  stationcount: number;
+};
+
+type DirectoryStation = {
+  stationuuid: string;
+  name: string;
+  country: string;
+  countrycode: string;
+  url: string;
+  url_resolved: string;
+  tags: string;
+  codec: string;
+  bitrate: number;
+};
+
+function countryCodeToFlag(code: string) {
+  const normalized = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(normalized)) return "🌐";
+  return [...normalized].map((letter) => String.fromCodePoint(letter.charCodeAt(0) + 127397)).join("");
+}
+
 export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
   const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
@@ -74,6 +99,12 @@ export default function HomeScreen() {
   const [newStationUrl, setNewStationUrl] = useState("");
   const [stationFormMessage, setStationFormMessage] = useState("");
   const [isCheckingStation, setIsCheckingStation] = useState(false);
+  const [isDirectoryOpen, setIsDirectoryOpen] = useState(false);
+  const [directoryCountries, setDirectoryCountries] = useState<DirectoryCountry[]>([]);
+  const [directoryCountry, setDirectoryCountry] = useState<DirectoryCountry | null>(null);
+  const [directoryStations, setDirectoryStations] = useState<DirectoryStation[]>([]);
+  const [isDirectoryLoading, setIsDirectoryLoading] = useState(false);
+  const [directoryMessage, setDirectoryMessage] = useState("");
   const [waveAnimations] = useState(() =>
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
   );
@@ -269,6 +300,75 @@ export default function HomeScreen() {
     }
   };
 
+  const loadDirectoryCountries = async () => {
+    setIsDirectoryLoading(true);
+    setDirectoryMessage("");
+    try {
+      const response = await fetch(`${RADIO_BROWSER_API}/json/countries?hidebroken=true&order=stationcount&reverse=true&limit=80`);
+      if (!response.ok) throw new Error("countries");
+      const countries = (await response.json()) as DirectoryCountry[];
+      setDirectoryCountries(countries.filter((country) => country.name && country.stationcount > 0));
+    } catch {
+      setDirectoryMessage("Не удалось загрузить список стран. Проверь интернет");
+    } finally {
+      setIsDirectoryLoading(false);
+    }
+  };
+
+  const openStationDirectory = () => {
+    setIsDirectoryOpen(true);
+    if (directoryCountries.length === 0) void loadDirectoryCountries();
+  };
+
+  const selectDirectoryCountry = async (country: DirectoryCountry) => {
+    setDirectoryCountry(country);
+    setDirectoryStations([]);
+    setIsDirectoryLoading(true);
+    setDirectoryMessage("");
+    try {
+      const params = new URLSearchParams({
+        country: country.name,
+        countryExact: "true",
+        hidebroken: "true",
+        lastcheckok: "1",
+        order: "votes",
+        reverse: "true",
+        limit: "30",
+      });
+      const response = await fetch(`${RADIO_BROWSER_API}/json/stations/search?${params.toString()}`);
+      if (!response.ok) throw new Error("stations");
+      const stations = (await response.json()) as DirectoryStation[];
+      setDirectoryStations(stations.filter((station) => station.name && (station.url_resolved || station.url)));
+      if (stations.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
+    } catch {
+      setDirectoryMessage("Не удалось загрузить станции этой страны");
+    } finally {
+      setIsDirectoryLoading(false);
+    }
+  };
+
+  const addDirectoryStation = async (station: DirectoryStation) => {
+    const streamUrl = station.url_resolved || station.url;
+    const customStation: RadioStation = {
+      id: `directory-${station.stationuuid}`,
+      name: station.name.trim(),
+      shortName: station.name.trim().slice(0, 3).toUpperCase(),
+      genre: station.tags?.split(",")[0]?.trim() || "Радио",
+      description: `${station.codec || "Поток"}${station.bitrate ? ` · ${station.bitrate} kbps` : ""}`,
+      location: station.country || directoryCountry?.name || "Мир",
+      country: station.country || directoryCountry?.name || "Мир",
+      countryFlag: countryCodeToFlag(station.countrycode || directoryCountry?.countrycode || ""),
+      streamUrl,
+      accent: "#C58BFF",
+    };
+    const nextStations = customStations.some((item) => item.id === customStation.id)
+      ? customStations
+      : [...customStations, customStation];
+    await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
+    setCustomStations(nextStations);
+    setStationFormMessage(`Добавлено: ${customStation.name}`);
+  };
+
   const statusLabel = hasError
     ? "Ошибка соединения"
     : isBuffering
@@ -393,6 +493,14 @@ export default function HomeScreen() {
           <View style={styles.filterRow}>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="Найти радиостанцию по стране"
+              onPress={openStationDirectory}
+              style={[styles.addStationButton, isDirectoryOpen && styles.filterButtonActive]}
+            >
+              <MaterialIcons name="public" size={16} color={COLORS.teal} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
               accessibilityLabel="Добавить свою радиостанцию"
               onPress={() => setIsAddFormOpen((open) => !open)}
               style={[styles.addStationButton, isAddFormOpen && styles.filterButtonActive]}
@@ -412,6 +520,58 @@ export default function HomeScreen() {
             ))}
           </View>
         </View>
+
+        {isDirectoryOpen && (
+          <View style={styles.directoryCard}>
+            <View style={styles.directoryHeader}>
+              <View>
+                <Text style={styles.addStationTitle}>Станции по странам</Text>
+                <Text style={styles.addStationHint}>Выбери страну и добавь доступное радио</Text>
+              </View>
+              <Pressable onPress={() => setIsDirectoryOpen(false)} hitSlop={8}>
+                <MaterialIcons name="close" size={21} color={COLORS.muted} />
+              </Pressable>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.countryFilters}>
+              {directoryCountries.map((country) => (
+                <Pressable
+                  key={`${country.countrycode}-${country.name}`}
+                  onPress={() => void selectDirectoryCountry(country)}
+                  style={[styles.countryFilterButton, directoryCountry?.name === country.name && styles.countryFilterButtonActive]}
+                >
+                  <Text style={styles.countryFilterFlag}>{countryCodeToFlag(country.countrycode)}</Text>
+                  <Text style={[styles.countryFilterText, directoryCountry?.name === country.name && styles.countryFilterTextActive]}>
+                    {country.name}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            {isDirectoryLoading && <Text style={styles.stationFormMessage}>Загружаю доступные станции…</Text>}
+            {!!directoryMessage && <Text style={styles.stationFormMessage}>{directoryMessage}</Text>}
+            {directoryStations.map((station) => {
+              const stationId = `directory-${station.stationuuid}`;
+              const alreadyAdded = customStations.some((item) => item.id === stationId);
+              return (
+                <View key={station.stationuuid} style={styles.directoryStationRow}>
+                  <View style={styles.directoryStationInfo}>
+                    <Text numberOfLines={1} style={styles.directoryStationName}>{station.name}</Text>
+                    <Text numberOfLines={1} style={styles.stationRowMeta}>
+                      {station.codec || "поток"}{station.bitrate ? ` · ${station.bitrate} kbps` : ""}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => void addDirectoryStation(station)}
+                    disabled={alreadyAdded}
+                    style={[styles.directoryAddButton, alreadyAdded && styles.disabledButton]}
+                  >
+                    <MaterialIcons name={alreadyAdded ? "check" : "add"} size={18} color={COLORS.background} />
+                    <Text style={styles.directoryAddText}>{alreadyAdded ? "ДОБАВЛЕНО" : "ДОБАВИТЬ"}</Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        )}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.countryFilters}>
           {countryOptions.map((country) => {
@@ -745,6 +905,51 @@ const styles = StyleSheet.create({
     borderColor: COLORS.teal,
     padding: 15,
     gap: 9,
+  },
+  directoryCard: {
+    borderRadius: 20,
+    backgroundColor: COLORS.panel,
+    borderWidth: 1,
+    borderColor: COLORS.teal,
+    padding: 15,
+    gap: 10,
+  },
+  directoryHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+  },
+  directoryStationRow: {
+    minHeight: 54,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingTop: 8,
+  },
+  directoryStationInfo: {
+    flex: 1,
+  },
+  directoryStationName: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  directoryAddButton: {
+    minHeight: 34,
+    borderRadius: 10,
+    backgroundColor: COLORS.teal,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+    paddingHorizontal: 8,
+  },
+  directoryAddText: {
+    color: COLORS.background,
+    fontSize: 9,
+    fontWeight: "900",
   },
   addStationTitle: {
     color: COLORS.text,
