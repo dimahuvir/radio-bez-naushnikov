@@ -5,6 +5,7 @@ export type RadioStation = {
   genre: string;
   description: string;
   location: string;
+  countryFlag: string;
   streamUrl: string;
   accent: string;
 };
@@ -17,6 +18,7 @@ export const RADIO_STATIONS: RadioStation[] = [
     genre: "Rap · Trap",
     description: "Современный US-rap, trap и hip-hop 24/7 от I Love Music.",
     location: "I Love Music",
+    countryFlag: "🇺🇸",
     streamUrl: "https://play.ilovemusic.de/ilm_iloveusonlyrapradio/",
     accent: "#FF6B8A",
   },
@@ -27,6 +29,7 @@ export const RADIO_STATIONS: RadioStation[] = [
     genre: "Eclectic",
     description: "Кинематографичный микс рока, электроники и новых открытий без рекламы.",
     location: "Worldwide",
+    countryFlag: "🌐",
     streamUrl: "https://stream.radioparadise.com/aac-320",
     accent: "#27D3C2",
   },
@@ -37,6 +40,7 @@ export const RADIO_STATIONS: RadioStation[] = [
     genre: "Greek News",
     description: "Греческие новости, аналитика и разговорные программы ERT из Афин.",
     location: "Афины · ERT",
+    countryFlag: "🇬🇷",
     streamUrl: "https://radiostreaming.ert.gr/ert-proto",
     accent: "#F2B84B",
   },
@@ -47,6 +51,7 @@ export const RADIO_STATIONS: RadioStation[] = [
     genre: "Chill / Downtempo",
     description: "Спокойный электронный поток для работы, дороги и вечернего эфира.",
     location: "SomaFM",
+    countryFlag: "🇺🇸",
     streamUrl: "https://ice1.somafm.com/groovesalad-128-mp3",
     accent: "#6E9BFF",
   },
@@ -57,6 +62,7 @@ export const RADIO_STATIONS: RadioStation[] = [
     genre: "Electronic",
     description: "Энергичный электронный канал с атмосферой хакерских конференций.",
     location: "SomaFM",
+    countryFlag: "🇺🇸",
     streamUrl: "https://ice1.somafm.com/defcon-128-mp3",
     accent: "#B179FF",
   },

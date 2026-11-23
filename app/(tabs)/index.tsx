@@ -323,6 +323,9 @@ export default function HomeScreen() {
                     <Text style={styles.stationRowName}>{station.name}</Text>
                     <Text style={styles.stationRowMeta}>{station.genre}  ·  {station.location}</Text>
                   </View>
+                  <Text style={styles.stationFlag} accessibilityLabel={`Страна: ${station.countryFlag}`}>
+                    {station.countryFlag}
+                  </Text>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={isFavorite ? `Удалить ${station.name} из избранного` : `Добавить ${station.name} в избранное`}
@@ -608,6 +611,10 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     fontSize: 11,
     marginTop: 4,
+  },
+  stationFlag: {
+    fontSize: 21,
+    marginHorizontal: 2,
   },
   favoriteButton: {
     padding: 6,
