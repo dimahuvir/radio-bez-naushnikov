@@ -43,7 +43,8 @@ export default function RecordingsScreen() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingStartedAt, setRecordingStartedAt] = useState(0);
   const [recordingMessage, setRecordingMessage] = useState("");
-  const [volume] = useState(0.8);
+  // Записи также воспроизводятся без искусственного ограничения громкости.
+  const [volume] = useState(1);
   const player = useAudioPlayer(null, { updateInterval: 500, keepAudioSessionActive: true });
 
   const refreshRecordings = async () => {

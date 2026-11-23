@@ -44,7 +44,8 @@ export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
   const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
   const [filter, setFilter] = useState<Filter>("all");
-  const [volume, setVolume] = useState(0.8);
+  // Не занижаем громкость приложения: 1.0 — полный доступный уровень телефона.
+  const [volume, setVolume] = useState(1);
   const [hasStarted, setHasStarted] = useState(false);
   const [waveAnimations] = useState(() =>
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
