@@ -62,6 +62,7 @@ export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
   const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [countryFilter, setCountryFilter] = useState("Все страны");
   // 1.2 — усиленный программный уровень, если его поддерживает аудиодрайвер.
   const [volume, setVolume] = useState(1.2);
   const [hasStarted, setHasStarted] = useState(false);
@@ -127,9 +128,15 @@ export default function HomeScreen() {
   const visibleStations = useMemo(() => {
     const stations = [...RADIO_STATIONS, ...customStations];
     return stations.filter((station) =>
-      filter === "favorites" ? favorites.includes(station.id) : true,
+      (filter === "favorites" ? favorites.includes(station.id) : true) &&
+      (countryFilter === "Все страны" || station.country === countryFilter),
     );
-  }, [customStations, favorites, filter]);
+  }, [countryFilter, customStations, favorites, filter]);
+
+  const countryOptions = useMemo(() => {
+    const countries = [...RADIO_STATIONS, ...customStations].map((station) => station.country);
+    return ["Все страны", ...Array.from(new Set(countries))];
+  }, [customStations]);
 
   const isPlaying = status.playing;
   const isBuffering = status.isBuffering || (hasStarted && !status.isLoaded && !status.error);
@@ -241,6 +248,7 @@ export default function HomeScreen() {
         genre: "Моя станция",
         description: `Пользовательская станция · ${country}`,
         location: country,
+        country,
         countryFlag: newStationFlag.trim() || "🌐",
         streamUrl,
         accent: "#C58BFF",
@@ -404,6 +412,24 @@ export default function HomeScreen() {
             ))}
           </View>
         </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.countryFilters}>
+          {countryOptions.map((country) => {
+            const countryStation = [...RADIO_STATIONS, ...customStations].find((station) => station.country === country);
+            return (
+              <Pressable
+                key={country}
+                onPress={() => setCountryFilter(country)}
+                style={[styles.countryFilterButton, countryFilter === country && styles.countryFilterButtonActive]}
+              >
+                {country !== "Все страны" && <Text style={styles.countryFilterFlag}>{countryStation?.countryFlag ?? "🌐"}</Text>}
+                <Text style={[styles.countryFilterText, countryFilter === country && styles.countryFilterTextActive]}>
+                  {country}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
         {isAddFormOpen && (
           <View style={styles.addStationCard}>
@@ -822,6 +848,35 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   filterTextActive: {
+    color: COLORS.tealSoft,
+  },
+  countryFilters: {
+    gap: 7,
+    paddingRight: 8,
+  },
+  countryFilterButton: {
+    minHeight: 34,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 11,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  countryFilterButtonActive: {
+    backgroundColor: COLORS.panelRaised,
+    borderColor: COLORS.teal,
+  },
+  countryFilterFlag: {
+    fontSize: 16,
+  },
+  countryFilterText: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  countryFilterTextActive: {
     color: COLORS.tealSoft,
   },
   stationList: {
