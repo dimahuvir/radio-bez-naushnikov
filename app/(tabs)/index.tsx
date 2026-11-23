@@ -31,7 +31,7 @@ const COLORS = {
   danger: "#FF7E9D",
 };
 
-const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1];
+const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1, 1.2];
 const SELECTED_STATION_KEY = "radio-selected-station";
 
 function setPlayerVolume(player: AudioPlayer, value: number) {
@@ -44,8 +44,8 @@ export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
   const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
   const [filter, setFilter] = useState<Filter>("all");
-  // Не занижаем громкость приложения: 1.0 — полный доступный уровень телефона.
-  const [volume, setVolume] = useState(1);
+  // 1.2 — усиленный программный уровень, если его поддерживает аудиодрайвер.
+  const [volume, setVolume] = useState(1.2);
   const [hasStarted, setHasStarted] = useState(false);
   const [waveAnimations] = useState(() =>
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
@@ -156,6 +156,10 @@ export default function HomeScreen() {
     player.pause();
   };
 
+  const toggleMute = () => {
+    setVolume((current) => (current === 0 ? 1.2 : 0));
+  };
+
   const statusLabel = hasError
     ? "Ошибка соединения"
     : isBuffering
@@ -179,10 +183,16 @@ export default function HomeScreen() {
             <Text style={styles.eyebrow}>РАДИО БЕЗ НАУШНИКОВ</Text>
             <Text style={styles.title}>Твой эфир.</Text>
           </View>
-          <View style={styles.liveDotWrap}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={volume === 0 ? "Включить звук" : "Отключить звук"}
+            onPress={toggleMute}
+            style={({ pressed }) => [styles.liveDotWrap, pressed && styles.pressed]}
+          >
+            <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={volume === 0 ? COLORS.danger : COLORS.teal} />
             <View style={[styles.liveDot, { backgroundColor: statusColor }]} />
             <Text style={styles.liveText}>{statusLabel.toUpperCase()}</Text>
-          </View>
+          </Pressable>
         </View>
 
         <View style={styles.heroCard}>

@@ -31,6 +31,16 @@ export const RADIO_STATIONS: RadioStation[] = [
     accent: "#27D3C2",
   },
   {
+    id: "ertnews-radio",
+    name: "ERTNEWS RADIO",
+    shortName: "ERT",
+    genre: "Greek News",
+    description: "Греческие новости, аналитика и разговорные программы ERT из Афин.",
+    location: "Афины · ERT",
+    streamUrl: "https://radiostreaming.ert.gr/ert-proto",
+    accent: "#F2B84B",
+  },
+  {
     id: "groove-salad",
     name: "Groove Salad",
     shortName: "GS",
