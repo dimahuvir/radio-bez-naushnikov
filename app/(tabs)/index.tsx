@@ -105,6 +105,7 @@ export default function HomeScreen() {
   const [directoryStations, setDirectoryStations] = useState<DirectoryStation[]>([]);
   const [isDirectoryLoading, setIsDirectoryLoading] = useState(false);
   const [directoryMessage, setDirectoryMessage] = useState("");
+  const [checkingDirectoryStation, setCheckingDirectoryStation] = useState<string | null>(null);
   const [waveAnimations] = useState(() =>
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
   );
@@ -353,10 +354,11 @@ export default function HomeScreen() {
       if (!response.ok) throw new Error("stations");
       const payload = await response.json();
       const stations = Array.isArray(payload) ? (payload as DirectoryStation[]) : [];
-      setDirectoryStations(stations.filter((station) =>
+      const validStations = stations.filter((station) =>
         station && typeof station.name === "string" && station.name.length > 0 && Boolean(station.url_resolved || station.url),
-      ));
-      if (stations.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
+      );
+      setDirectoryStations(validStations);
+      if (validStations.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
     } catch {
       setDirectoryMessage("Не удалось загрузить станции этой страны");
     } finally {
@@ -366,24 +368,37 @@ export default function HomeScreen() {
 
   const addDirectoryStation = async (station: DirectoryStation) => {
     const streamUrl = station.url_resolved || station.url;
-    const customStation: RadioStation = {
-      id: `directory-${station.stationuuid}`,
-      name: station.name.trim(),
-      shortName: station.name.trim().slice(0, 3).toUpperCase(),
-      genre: station.tags?.split(",")[0]?.trim() || "Радио",
-      description: `${station.codec || "Поток"}${station.bitrate ? ` · ${station.bitrate} kbps` : ""}`,
-      location: station.country || directoryCountry?.name || "Мир",
-      country: station.country || directoryCountry?.name || "Мир",
-      countryFlag: countryCodeToFlag(station.countrycode || directoryCountry?.countrycode || ""),
-      streamUrl,
-      accent: "#C58BFF",
-    };
-    const nextStations = customStations.some((item) => item.id === customStation.id)
-      ? customStations
-      : [...customStations, customStation];
-    await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
-    setCustomStations(nextStations);
-    setStationFormMessage(`Добавлено: ${customStation.name}`);
+    setCheckingDirectoryStation(station.stationuuid);
+    setDirectoryMessage(`Проверяю поток: ${station.name}`);
+    try {
+      if (!(await checkStreamAvailability(streamUrl))) {
+        setDirectoryMessage("Эта станция сейчас недоступна и не была добавлена");
+        return;
+      }
+      const customStation: RadioStation = {
+        id: `directory-${station.stationuuid}`,
+        name: station.name.trim(),
+        shortName: station.name.trim().slice(0, 3).toUpperCase(),
+        genre: station.tags?.split(",")[0]?.trim() || "Радио",
+        description: `${station.codec || "Поток"}${station.bitrate ? ` · ${station.bitrate} kbps` : ""}`,
+        location: station.country || directoryCountry?.name || "Мир",
+        country: station.country || directoryCountry?.name || "Мир",
+        countryFlag: countryCodeToFlag(station.countrycode || directoryCountry?.countrycode || ""),
+        streamUrl,
+        accent: "#C58BFF",
+      };
+      const nextStations = customStations.some((item) => item.id === customStation.id)
+        ? customStations
+        : [...customStations, customStation];
+      await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
+      setCustomStations(nextStations);
+      setStationFormMessage(`Добавлено: ${customStation.name}`);
+      setDirectoryMessage(`Добавлено: ${customStation.name}`);
+    } catch {
+      setDirectoryMessage("Станция не ответила. Выбери другую из списка");
+    } finally {
+      setCheckingDirectoryStation(null);
+    }
   };
 
   const statusLabel = hasError
@@ -578,11 +593,11 @@ export default function HomeScreen() {
                   </View>
                   <Pressable
                     onPress={() => void addDirectoryStation(station)}
-                    disabled={alreadyAdded}
-                    style={[styles.directoryAddButton, alreadyAdded && styles.disabledButton]}
+                    disabled={alreadyAdded || checkingDirectoryStation !== null}
+                    style={[styles.directoryAddButton, (alreadyAdded || checkingDirectoryStation !== null) && styles.disabledButton]}
                   >
-                    <MaterialIcons name={alreadyAdded ? "check" : "add"} size={18} color={COLORS.background} />
-                    <Text style={styles.directoryAddText}>{alreadyAdded ? "ДОБАВЛЕНО" : "ДОБАВИТЬ"}</Text>
+                    <MaterialIcons name={alreadyAdded ? "check" : checkingDirectoryStation === station.stationuuid ? "hourglass-top" : "add"} size={18} color={COLORS.background} />
+                    <Text style={styles.directoryAddText}>{alreadyAdded ? "ДОБАВЛЕНО" : checkingDirectoryStation === station.stationuuid ? "ПРОВЕРКА…" : "ДОБАВИТЬ"}</Text>
                   </Pressable>
                 </View>
               );

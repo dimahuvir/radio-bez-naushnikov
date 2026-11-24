@@ -84,6 +84,8 @@ const config: ExpoConfig = {
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
+    // Some legitimate radio stations still publish their audio stream over HTTP.
+    ...( { usesCleartextTraffic: true } as Record<string, unknown>),
     permissions: ["POST_NOTIFICATIONS"],
     intentFilters: [
       {
