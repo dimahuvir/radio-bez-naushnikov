@@ -166,7 +166,7 @@ export default function HomeScreen() {
           ? "Остановлено"
           : "Готов к эфиру";
 
-  const statusColor = hasError ? COLORS.danger : isPlaying ? COLORS.teal : COLORS.muted;
+  const statusColor = hasError || isPlaying ? COLORS.danger : COLORS.muted;
 
   return (
     <ScreenContainer containerClassName="bg-[#081B33]" safeAreaClassName="bg-[#081B33]">
@@ -187,7 +187,7 @@ export default function HomeScreen() {
           >
             <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={volume === 0 ? COLORS.danger : COLORS.teal} />
             <View style={[styles.liveDot, { backgroundColor: statusColor }]} />
-            <Text style={styles.liveText}>{statusLabel.toUpperCase()}</Text>
+            <Text style={[styles.liveText, isPlaying && styles.liveTextActive]}>{statusLabel.toUpperCase()}</Text>
           </Pressable>
         </View>
 
@@ -387,6 +387,9 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 1.1,
+  },
+  liveTextActive: {
+    color: COLORS.danger,
   },
   heroCard: {
     backgroundColor: COLORS.panel,
