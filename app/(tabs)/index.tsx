@@ -77,8 +77,8 @@ type DirectoryStation = {
   bitrate: number;
 };
 
-function countryCodeToFlag(code: string) {
-  const normalized = code.trim().toUpperCase();
+function countryCodeToFlag(code?: string | null) {
+  const normalized = String(code ?? "").trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(normalized)) return "🌐";
   return [...normalized].map((letter) => String.fromCodePoint(letter.charCodeAt(0) + 127397)).join("");
 }
@@ -131,7 +131,16 @@ export default function HomeScreen() {
       const saved = await AsyncStorage.getItem(CUSTOM_STATIONS_KEY);
       if (!saved) return;
       try {
-        const parsed = JSON.parse(saved) as RadioStation[];
+        const raw = JSON.parse(saved) as Partial<RadioStation>[];
+        const parsed = Array.isArray(raw)
+          ? raw
+              .filter((station) => station && typeof station.id === "string" && typeof station.name === "string" && typeof station.streamUrl === "string")
+              .map((station) => ({
+                ...station,
+                country: station.country || station.location || "Мир",
+                countryFlag: station.countryFlag || "🌐",
+              } as RadioStation))
+          : [];
         setCustomStations(parsed);
         const selectedId = await AsyncStorage.getItem(SELECTED_STATION_KEY);
         const savedStation = parsed.find((station) => station.id === selectedId);
@@ -165,7 +174,9 @@ export default function HomeScreen() {
   }, [countryFilter, customStations, favorites, filter]);
 
   const countryOptions = useMemo(() => {
-    const countries = [...RADIO_STATIONS, ...customStations].map((station) => station.country);
+    const countries = [...RADIO_STATIONS, ...customStations]
+      .map((station) => station.country)
+      .filter((country): country is string => typeof country === "string" && country.trim().length > 0);
     return ["Все страны", ...Array.from(new Set(countries))];
   }, [customStations]);
 
@@ -306,8 +317,11 @@ export default function HomeScreen() {
     try {
       const response = await fetch(`${RADIO_BROWSER_API}/json/countries?hidebroken=true&order=stationcount&reverse=true&limit=80`);
       if (!response.ok) throw new Error("countries");
-      const countries = (await response.json()) as DirectoryCountry[];
-      setDirectoryCountries(countries.filter((country) => country.name && country.stationcount > 0));
+      const payload = await response.json();
+      const countries = Array.isArray(payload) ? (payload as DirectoryCountry[]) : [];
+      setDirectoryCountries(countries.filter((country) =>
+        country && typeof country.name === "string" && country.name.length > 0 && Number(country.stationcount) > 0,
+      ));
     } catch {
       setDirectoryMessage("Не удалось загрузить список стран. Проверь интернет");
     } finally {
@@ -337,8 +351,11 @@ export default function HomeScreen() {
       });
       const response = await fetch(`${RADIO_BROWSER_API}/json/stations/search?${params.toString()}`);
       if (!response.ok) throw new Error("stations");
-      const stations = (await response.json()) as DirectoryStation[];
-      setDirectoryStations(stations.filter((station) => station.name && (station.url_resolved || station.url)));
+      const payload = await response.json();
+      const stations = Array.isArray(payload) ? (payload as DirectoryStation[]) : [];
+      setDirectoryStations(stations.filter((station) =>
+        station && typeof station.name === "string" && station.name.length > 0 && Boolean(station.url_resolved || station.url),
+      ));
       if (stations.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
     } catch {
       setDirectoryMessage("Не удалось загрузить станции этой страны");
