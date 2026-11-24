@@ -44,19 +44,25 @@ function setPlayerVolume(player: AudioPlayer, value: number) {
 type Filter = "all" | "favorites";
 
 async function checkStreamAvailability(streamUrl: string) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(streamUrl, {
-      method: "GET",
-      headers: { Range: "bytes=0-1" },
-      signal: controller.signal,
-    });
-    return response.ok || response.status === 206;
-  } finally {
-    clearTimeout(timeout);
-    controller.abort();
+  const attempts: HeadersInit[] = [{ Range: "bytes=0-1" }, {}];
+  for (const headers of attempts) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7000);
+    try {
+      const response = await fetch(streamUrl, {
+        method: "GET",
+        headers,
+        signal: controller.signal,
+      });
+      if (response.ok || response.status === 206) return true;
+    } catch {
+      // Try once more without a Range header: some Icecast servers reject it.
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
   }
+  return false;
 }
 
 type DirectoryCountry = {
@@ -107,7 +113,7 @@ export default function HomeScreen() {
   const [directoryMessage, setDirectoryMessage] = useState("");
   const [checkingDirectoryStation, setCheckingDirectoryStation] = useState<string | null>(null);
   const [waveAnimations] = useState(() =>
-    Array.from({ length: 12 }, () => new Animated.Value(0.45)),
+    Array.from({ length: 24 }, () => new Animated.Value(0.45)),
   );
 
   const startupPlayer = useAudioPlayer(require("../../assets/audio/app-open.wav"));
@@ -201,8 +207,9 @@ export default function HomeScreen() {
     if (isPlaying) {
       const animateWave = () => {
         waveAnimations.forEach((value, index) => {
+          const distanceFromCenter = Math.abs(index - (waveAnimations.length - 1) / 2);
           Animated.timing(value, {
-            toValue: 0.35 + Math.random() * (index % 3 === 0 ? 1.3 : 0.9),
+            toValue: 0.28 + Math.random() * (1.35 - Math.min(distanceFromCenter, 8) * 0.06),
             duration: 150 + Math.round(Math.random() * 180),
             useNativeDriver: true,
           }).start();
@@ -233,6 +240,20 @@ export default function HomeScreen() {
         ? current.filter((id) => id !== stationId)
         : [...current, stationId],
     );
+  };
+
+  const deleteCustomStation = async (station: RadioStation) => {
+    const nextStations = customStations.filter((item) => item.id !== station.id);
+    await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
+    setCustomStations(nextStations);
+    setFavorites((current) => current.filter((id) => id !== station.id));
+    if (selectedStation.id === station.id) {
+      const fallbackStation = RADIO_STATIONS[0];
+      setSelectedStation(fallbackStation);
+      await AsyncStorage.setItem(SELECTED_STATION_KEY, fallbackStation.id);
+      player.pause();
+      setHasStarted(false);
+    }
   };
 
   const selectStation = (station: RadioStation) => {
@@ -381,7 +402,10 @@ export default function HomeScreen() {
     setCheckingDirectoryStation(station.stationuuid);
     setDirectoryMessage(`Проверяю поток: ${station.name}`);
     try {
-      const streamResponded = await checkStreamAvailability(streamUrl);
+      if (!(await checkStreamAvailability(streamUrl))) {
+        setDirectoryMessage("Поток не ответил. Станция не добавлена — выбери другую");
+        return;
+      }
       const customStation: RadioStation = {
         id: `directory-${station.stationuuid}`,
         name: station.name.trim(),
@@ -400,9 +424,7 @@ export default function HomeScreen() {
       await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
       setCustomStations(nextStations);
       setStationFormMessage(`Добавлено: ${customStation.name}`);
-      setDirectoryMessage(streamResponded
-        ? `Добавлено: ${customStation.name}`
-        : `Добавлено: ${customStation.name}. Поток не подтвердил ответ — попробуй включить`);
+      setDirectoryMessage(`Добавлено: ${customStation.name}`);
     } catch {
       setDirectoryMessage("Станция не ответила. Выбери другую из списка");
     } finally {
@@ -455,15 +477,19 @@ export default function HomeScreen() {
           </View>
 
           <View style={styles.waveRow} accessibilityLabel="Визуализация радиосигнала">
-            {[10, 18, 28, 15, 36, 20, 42, 24, 33, 16, 29, 12].map((height, index) => (
+            <View style={[styles.waveGlow, isPlaying && styles.waveGlowActive]} />
+            {Array.from({ length: 24 }, (_, index) => 12 + ((index * 17) % 30)).map((height, index) => (
               <Animated.View
                 key={`${height}-${index}`}
                 style={[
                   styles.waveBar,
+                  index >= 9 && index <= 14 && styles.waveBarCenter,
                   {
                     height,
-                    backgroundColor: isPlaying ? COLORS.teal : COLORS.border,
-                    opacity: isPlaying ? 0.75 + (index % 3) * 0.08 : 1,
+                    backgroundColor: isPlaying
+                      ? index >= 9 && index <= 14 ? COLORS.tealSoft : COLORS.teal
+                      : COLORS.border,
+                    opacity: isPlaying ? 0.72 + (index % 4) * 0.07 : 1,
                     transform: [{ scaleY: waveAnimations[index] }],
                   },
                 ]}
@@ -697,6 +723,7 @@ export default function HomeScreen() {
             visibleStations.map((station) => {
               const isSelected = station.id === selectedStation.id;
               const isFavorite = favorites.includes(station.id);
+              const canDelete = station.id.startsWith("custom-") || station.id.startsWith("directory-");
               return (
                 <Pressable
                   key={station.id}
@@ -730,6 +757,20 @@ export default function HomeScreen() {
                       color={isFavorite ? COLORS.teal : COLORS.muted}
                     />
                   </Pressable>
+                  {canDelete && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Удалить станцию ${station.name}`}
+                      hitSlop={10}
+                      onPress={(event) => {
+                        event.stopPropagation();
+                        void deleteCustomStation(station);
+                      }}
+                      style={styles.deleteStationButton}
+                    >
+                      <MaterialIcons name="delete-outline" size={21} color={COLORS.danger} />
+                    </Pressable>
+                  )}
                   {isSelected && <View style={styles.selectedMark} />}
                 </Pressable>
               );
@@ -826,16 +867,44 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
   },
   waveRow: {
-    height: 48,
+    height: 62,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     marginTop: 22,
     marginBottom: 18,
+    position: "relative",
+  },
+  waveGlow: {
+    position: "absolute",
+    left: "18%",
+    right: "18%",
+    height: 2,
+    borderRadius: 2,
+    backgroundColor: COLORS.border,
+    opacity: 0.7,
+  },
+  waveGlowActive: {
+    backgroundColor: COLORS.teal,
+    opacity: 0.85,
+    shadowColor: COLORS.teal,
+    shadowOpacity: 0.9,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 5,
   },
   waveBar: {
-    width: 4,
+    width: 3,
     borderRadius: 4,
+    zIndex: 1,
+  },
+  waveBarCenter: {
+    width: 4,
+    shadowColor: COLORS.tealSoft,
+    shadowOpacity: 0.55,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 3,
   },
   stationName: {
     color: COLORS.text,
@@ -1178,6 +1247,10 @@ const styles = StyleSheet.create({
   },
   favoriteButton: {
     padding: 6,
+  },
+  deleteStationButton: {
+    padding: 6,
+    marginLeft: -5,
   },
   selectedMark: {
     position: "absolute",
