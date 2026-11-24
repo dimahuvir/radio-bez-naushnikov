@@ -110,6 +110,7 @@ export default function HomeScreen() {
     Array.from({ length: 12 }, () => new Animated.Value(0.45)),
   );
 
+  const startupPlayer = useAudioPlayer(require("../../assets/audio/app-open.wav"));
   const player = useAudioPlayer(null, {
     updateInterval: 500,
     preferredForwardBufferDuration: 6,
@@ -118,14 +119,23 @@ export default function HomeScreen() {
   const status = useAudioPlayerStatus(player);
 
   useEffect(() => {
+    let active = true;
     void setAudioModeAsync({
       allowsRecording: false,
       interruptionMode: "doNotMix",
       playsInSilentMode: true,
       shouldPlayInBackground: true,
       shouldRouteThroughEarpiece: false,
-    });
-  }, []);
+    }).then(() => {
+      if (!active) return;
+      Reflect.set(startupPlayer, "volume", 0.7);
+      startupPlayer.play();
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      startupPlayer.pause();
+    };
+  }, [startupPlayer]);
 
   useEffect(() => {
     const loadCustomStations = async () => {
@@ -355,7 +365,7 @@ export default function HomeScreen() {
       const payload = await response.json();
       const stations = Array.isArray(payload) ? (payload as DirectoryStation[]) : [];
       const validStations = stations.filter((station) =>
-        station && typeof station.name === "string" && station.name.length > 0 && Boolean(station.url_resolved || station.url),
+        station && typeof station.stationuuid === "string" && typeof station.name === "string" && station.name.length > 0 && Boolean(station.url_resolved || station.url),
       );
       setDirectoryStations(validStations);
       if (validStations.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
@@ -371,10 +381,7 @@ export default function HomeScreen() {
     setCheckingDirectoryStation(station.stationuuid);
     setDirectoryMessage(`Проверяю поток: ${station.name}`);
     try {
-      if (!(await checkStreamAvailability(streamUrl))) {
-        setDirectoryMessage("Эта станция сейчас недоступна и не была добавлена");
-        return;
-      }
+      const streamResponded = await checkStreamAvailability(streamUrl);
       const customStation: RadioStation = {
         id: `directory-${station.stationuuid}`,
         name: station.name.trim(),
@@ -393,7 +400,9 @@ export default function HomeScreen() {
       await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
       setCustomStations(nextStations);
       setStationFormMessage(`Добавлено: ${customStation.name}`);
-      setDirectoryMessage(`Добавлено: ${customStation.name}`);
+      setDirectoryMessage(streamResponded
+        ? `Добавлено: ${customStation.name}`
+        : `Добавлено: ${customStation.name}. Поток не подтвердил ответ — попробуй включить`);
     } catch {
       setDirectoryMessage("Станция не ответила. Выбери другую из списка");
     } finally {
