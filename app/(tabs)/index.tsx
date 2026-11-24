@@ -36,9 +36,17 @@ const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1, 1.2];
 const SELECTED_STATION_KEY = "radio-selected-station";
 const CUSTOM_STATIONS_KEY = "radio-custom-stations";
 const RADIO_BROWSER_API = "https://all.api.radio-browser.info";
+const RAP_REFERENCE_STATION_ID = "us-only-rap-radio";
 
 function setPlayerVolume(player: AudioPlayer, value: number) {
   Reflect.set(player, "volume", value);
+}
+
+function getStationVolume(station: RadioStation, masterVolume: number) {
+  if (masterVolume === 0 || station.id === RAP_REFERENCE_STATION_ID) return masterVolume;
+  // Потоки имеют разную мастер-громкость. Мягко поднимаем остальные, но
+  // оставляем запас, чтобы не перегружать динамик и не усиливать шум слишком сильно.
+  return Math.min(1.5, masterVolume * 1.25);
 }
 
 type Filter = "all" | "favorites";
@@ -170,8 +178,8 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
-    setPlayerVolume(player, volume);
-  }, [player, volume]);
+    setPlayerVolume(player, getStationVolume(selectedStation, volume));
+  }, [player, selectedStation, volume]);
 
   useEffect(() => {
     player.setActiveForLockScreen(true, {
@@ -261,7 +269,7 @@ export default function HomeScreen() {
     void AsyncStorage.setItem(SELECTED_STATION_KEY, station.id);
     setHasStarted(true);
     player.replace(station.streamUrl);
-    setPlayerVolume(player, volume);
+    setPlayerVolume(player, getStationVolume(station, volume));
     player.play();
   };
 
@@ -269,7 +277,7 @@ export default function HomeScreen() {
     setHasStarted(true);
     if (!isPlaying) {
       player.replace(selectedStation.streamUrl);
-      setPlayerVolume(player, volume);
+      setPlayerVolume(player, getStationVolume(selectedStation, volume));
       player.play();
     }
   };
