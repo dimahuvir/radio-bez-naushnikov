@@ -9,6 +9,9 @@ export type RadioStation = {
   countryFlag: string;
   streamUrl: string;
   accent: string;
+  artworkUrl?: string;
+  listenerCount?: number;
+  directoryUuid?: string;
 };
 
 export const RADIO_STATIONS: RadioStation[] = [

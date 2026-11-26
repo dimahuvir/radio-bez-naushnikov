@@ -7,6 +7,7 @@ import {
   Text,
   TextInput,
   View,
+  ImageBackground,
 } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -19,6 +20,7 @@ import {
 
 import { RADIO_STATIONS, type RadioStation } from "@/constants/stations";
 import { ScreenContainer } from "@/components/screen-container";
+import { getRadioRecorder } from "@/modules/radio-recorder";
 
 const COLORS = {
   background: "#081B33",
@@ -89,12 +91,19 @@ type DirectoryStation = {
   tags: string;
   codec: string;
   bitrate: number;
+  favicon: string;
+  listeners: number;
 };
 
 function countryCodeToFlag(code?: string | null) {
   const normalized = String(code ?? "").trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(normalized)) return "🌐";
   return [...normalized].map((letter) => String.fromCodePoint(letter.charCodeAt(0) + 127397)).join("");
+}
+
+function formatListenerCount(value?: number | null) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "—";
+  return new Intl.NumberFormat("ru-RU").format(Math.round(value));
 }
 
 export default function HomeScreen() {
@@ -104,7 +113,6 @@ export default function HomeScreen() {
   const [countryFilter, setCountryFilter] = useState("Все страны");
   // 1.2 — усиленный программный уровень, если его поддерживает аудиодрайвер.
   const [volume, setVolume] = useState(1.2);
-  const [hasStarted, setHasStarted] = useState(false);
   const [customStations, setCustomStations] = useState<RadioStation[]>([]);
   const [isAddFormOpen, setIsAddFormOpen] = useState(false);
   const [newStationName, setNewStationName] = useState("");
@@ -120,6 +128,10 @@ export default function HomeScreen() {
   const [isDirectoryLoading, setIsDirectoryLoading] = useState(false);
   const [directoryMessage, setDirectoryMessage] = useState("");
   const [checkingDirectoryStation, setCheckingDirectoryStation] = useState<string | null>(null);
+  const [directoryCountryQuery, setDirectoryCountryQuery] = useState("");
+  const [directoryStationQuery, setDirectoryStationQuery] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingMessage, setRecordingMessage] = useState("");
   const [waveAnimations] = useState(() =>
     Array.from({ length: 24 }, () => new Animated.Value(0.45)),
   );
@@ -206,8 +218,45 @@ export default function HomeScreen() {
   }, [customStations]);
 
   const isPlaying = status.playing;
-  const isBuffering = status.isBuffering || (hasStarted && !status.isLoaded && !status.error);
   const hasError = Boolean(status.error);
+  const visibleDirectoryCountries = directoryCountries.filter((country) =>
+    country.name.toLowerCase().includes(directoryCountryQuery.trim().toLowerCase()),
+  );
+  const visibleDirectoryStations = directoryStations.filter((station) =>
+    station.name.toLowerCase().includes(directoryStationQuery.trim().toLowerCase()),
+  );
+
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      const recorder = getRadioRecorder();
+      if (!recorder) return;
+      const next = await recorder.getStatus();
+      setIsRecording(next.recording);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedStation.directoryUuid) return;
+    const refreshListeners = async () => {
+      try {
+        const response = await fetch(`${RADIO_BROWSER_API}/json/stations/byuuid/${selectedStation.directoryUuid}`);
+        if (!response.ok) return;
+        const payload = await response.json() as { listeners?: number }[];
+        const listeners = Number(payload[0]?.listeners);
+        if (!Number.isFinite(listeners) || listeners < 0) return;
+        setSelectedStation((current) => ({ ...current, listenerCount: listeners }));
+        setCustomStations((current) => current.map((station) =>
+          station.id === selectedStation.id ? { ...station, listenerCount: listeners } : station,
+        ));
+      } catch {
+        // The last known listener count remains visible when the directory is offline.
+      }
+    };
+    void refreshListeners();
+    const timer = setInterval(() => void refreshListeners(), 30000);
+    return () => clearInterval(timer);
+  }, [selectedStation.directoryUuid, selectedStation.id]);
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
@@ -260,21 +309,18 @@ export default function HomeScreen() {
       setSelectedStation(fallbackStation);
       await AsyncStorage.setItem(SELECTED_STATION_KEY, fallbackStation.id);
       player.pause();
-      setHasStarted(false);
     }
   };
 
   const selectStation = (station: RadioStation) => {
     setSelectedStation(station);
     void AsyncStorage.setItem(SELECTED_STATION_KEY, station.id);
-    setHasStarted(true);
     player.replace(station.streamUrl);
     setPlayerVolume(player, getStationVolume(station, volume));
     player.play();
   };
 
   const startPlayback = () => {
-    setHasStarted(true);
     if (!isPlaying) {
       player.replace(selectedStation.streamUrl);
       setPlayerVolume(player, getStationVolume(selectedStation, volume));
@@ -283,8 +329,28 @@ export default function HomeScreen() {
   };
 
   const stopPlayback = () => {
-    setHasStarted(false);
     player.pause();
+  };
+
+  const toggleRecording = async () => {
+    const recorder = getRadioRecorder();
+    if (!recorder) {
+      setRecordingMessage("Запись доступна в автономном Android APK");
+      return;
+    }
+    try {
+      if (isRecording) {
+        await recorder.stopRecording();
+        setIsRecording(false);
+        setRecordingMessage("Запись сохранена в разделе «Записи»");
+      } else {
+        await recorder.startRecording(selectedStation.streamUrl, selectedStation.name);
+        setIsRecording(true);
+        setRecordingMessage("Идёт цифровая запись эфира");
+      }
+    } catch (error) {
+      setRecordingMessage(error instanceof Error ? error.message : "Не удалось изменить запись");
+    }
   };
 
   const toggleMute = () => {
@@ -425,6 +491,9 @@ export default function HomeScreen() {
         countryFlag: countryCodeToFlag(station.countrycode || directoryCountry?.countrycode || ""),
         streamUrl,
         accent: "#C58BFF",
+        artworkUrl: station.favicon || undefined,
+        listenerCount: Number(station.listeners) || 0,
+        directoryUuid: station.stationuuid,
       };
       const nextStations = customStations.some((item) => item.id === customStation.id)
         ? customStations
@@ -440,16 +509,6 @@ export default function HomeScreen() {
     }
   };
 
-  const statusLabel = hasError
-    ? "Ошибка соединения"
-    : isBuffering
-      ? "Подключение"
-      : isPlaying
-        ? "В эфире"
-        : hasStarted
-          ? "Остановлено"
-          : "Готов к эфиру";
-
   const statusColor = hasError || isPlaying ? COLORS.danger : COLORS.muted;
 
   return (
@@ -461,7 +520,11 @@ export default function HomeScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>РАДИО БЕЗ НАУШНИКОВ</Text>
-            <Text style={styles.title}>Твой эфир.</Text>
+            <Text style={styles.title}>
+              {selectedStation.listenerCount != null
+                ? `${formatListenerCount(selectedStation.listenerCount)} слушателей`
+                : "Слушатели онлайн"}
+            </Text>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -471,11 +534,18 @@ export default function HomeScreen() {
           >
             <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={volume === 0 ? COLORS.danger : COLORS.teal} />
             <View style={[styles.liveDot, { backgroundColor: statusColor }]} />
-            <Text style={[styles.liveText, isPlaying && styles.liveTextActive]}>{statusLabel.toUpperCase()}</Text>
+            <Text style={[styles.liveText, isPlaying && styles.liveTextActive]}>
+              {isPlaying ? "ОНЛАЙН" : "ПАУЗА"}
+            </Text>
           </Pressable>
         </View>
 
-        <View style={styles.heroCard}>
+        <ImageBackground
+          source={selectedStation.artworkUrl ? { uri: selectedStation.artworkUrl } : undefined}
+          imageStyle={styles.heroImage}
+          style={styles.heroCard}
+        >
+          <View pointerEvents="none" style={styles.heroOverlay} />
           <View style={styles.heroTopRow}>
             <View style={styles.onSpeakerBadge}>
               <MaterialIcons name="volume-up" size={14} color={COLORS.teal} />
@@ -523,12 +593,23 @@ export default function HomeScreen() {
             <Text style={styles.playButtonText}>{isPlaying ? "ОСТАНОВИТЬ" : "ВКЛЮЧИТЬ ЭФИР"}</Text>
           </Pressable>
 
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={isRecording ? "Остановить запись эфира" : "Начать запись эфира"}
+            onPress={() => void toggleRecording()}
+            style={({ pressed }) => [styles.recordQuickButton, isRecording && styles.recordQuickButtonActive, pressed && styles.pressed]}
+          >
+            <MaterialIcons name={isRecording ? "stop" : "fiber-manual-record"} size={18} color={isRecording ? COLORS.text : COLORS.danger} />
+            <Text style={styles.recordQuickText}>{isRecording ? "ОСТАНОВИТЬ ЗАПИСЬ" : "ЗАПИСАТЬ ЭФИР"}</Text>
+          </Pressable>
+          {!!recordingMessage && <Text style={styles.recordingHint}>{recordingMessage}</Text>}
+
           {hasError && (
             <Text style={styles.errorText}>
               Поток временно недоступен. Проверь интернет и попробуй ещё раз.
             </Text>
           )}
-        </View>
+        </ImageBackground>
 
         <View style={styles.controlsPanel}>
           <View style={styles.controlHeader}>
@@ -608,7 +689,7 @@ export default function HomeScreen() {
               </Pressable>
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.countryFilters}>
-              {directoryCountries.map((country) => (
+              {visibleDirectoryCountries.map((country) => (
                 <Pressable
                   key={`${country.countrycode}-${country.name}`}
                   onPress={() => void selectDirectoryCountry(country)}
@@ -621,9 +702,25 @@ export default function HomeScreen() {
                 </Pressable>
               ))}
             </ScrollView>
+            <TextInput
+              value={directoryCountryQuery}
+              onChangeText={setDirectoryCountryQuery}
+              placeholder="Найти страну…"
+              placeholderTextColor={COLORS.muted}
+              style={styles.directorySearchInput}
+            />
+            {directoryCountry && directoryStations.length > 0 && (
+              <TextInput
+                value={directoryStationQuery}
+                onChangeText={setDirectoryStationQuery}
+                placeholder={`Найти станцию в стране «${directoryCountry.name}»…`}
+                placeholderTextColor={COLORS.muted}
+                style={styles.directorySearchInput}
+              />
+            )}
             {isDirectoryLoading && <Text style={styles.stationFormMessage}>Загружаю доступные станции…</Text>}
             {!!directoryMessage && <Text style={styles.stationFormMessage}>{directoryMessage}</Text>}
-            {directoryStations.map((station) => {
+            {visibleDirectoryStations.map((station) => {
               const stationId = `directory-${station.stationuuid}`;
               const alreadyAdded = customStations.some((item) => item.id === stationId);
               return (
@@ -848,6 +945,15 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 10 },
     elevation: 6,
   },
+  heroImage: {
+    borderRadius: 26,
+    opacity: 0.32,
+  },
+  heroOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: "rgba(8, 27, 51, 0.76)",
+    borderRadius: 26,
+  },
   heroTopRow: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -950,6 +1056,34 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     letterSpacing: 0.7,
   },
+  recordQuickButton: {
+    minHeight: 46,
+    marginTop: 9,
+    borderRadius: 15,
+    backgroundColor: "rgba(8, 27, 51, 0.72)",
+    borderWidth: 1,
+    borderColor: COLORS.danger,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+  },
+  recordQuickButtonActive: {
+    backgroundColor: "#7A2944",
+  },
+  recordQuickText: {
+    color: COLORS.text,
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 0.7,
+  },
+  recordingHint: {
+    color: COLORS.tealSoft,
+    fontSize: 10,
+    lineHeight: 15,
+    marginTop: 8,
+    textAlign: "center",
+  },
   errorText: {
     color: COLORS.danger,
     fontSize: 12,
@@ -1039,6 +1173,16 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     justifyContent: "space-between",
+  },
+  directorySearchInput: {
+    minHeight: 42,
+    borderRadius: 12,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    color: COLORS.text,
+    paddingHorizontal: 12,
+    fontSize: 12,
   },
   directoryStationRow: {
     minHeight: 54,
