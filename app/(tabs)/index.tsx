@@ -132,6 +132,7 @@ export default function HomeScreen() {
   const [directoryStationQuery, setDirectoryStationQuery] = useState("");
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMessage, setRecordingMessage] = useState("");
+  const [liveListenerCount, setLiveListenerCount] = useState<number | null>(null);
   const [waveAnimations] = useState(() =>
     Array.from({ length: 24 }, () => new Animated.Value(0.45)),
   );
@@ -237,26 +238,40 @@ export default function HomeScreen() {
   }, []);
 
   useEffect(() => {
-    if (!selectedStation.directoryUuid) return;
     const refreshListeners = async () => {
       try {
-        const response = await fetch(`${RADIO_BROWSER_API}/json/stations/byuuid/${selectedStation.directoryUuid}`);
+        const endpoint = selectedStation.directoryUuid
+          ? `${RADIO_BROWSER_API}/json/stations/byuuid/${selectedStation.directoryUuid}`
+          : `${RADIO_BROWSER_API}/json/stations/search?${new URLSearchParams({
+              name: selectedStation.name,
+              hidebroken: "false",
+              limit: "10",
+              order: "votes",
+              reverse: "true",
+            }).toString()}`;
+        const response = await fetch(endpoint);
         if (!response.ok) return;
-        const payload = await response.json() as { listeners?: number }[];
-        const listeners = Number(payload[0]?.listeners);
-        if (!Number.isFinite(listeners) || listeners < 0) return;
-        setSelectedStation((current) => ({ ...current, listenerCount: listeners }));
-        setCustomStations((current) => current.map((station) =>
-          station.id === selectedStation.id ? { ...station, listenerCount: listeners } : station,
-        ));
+        const payload = await response.json() as { name?: string; url_resolved?: string; listeners?: number }[];
+        const normalizedName = selectedStation.name.trim().toLowerCase();
+        const match = selectedStation.directoryUuid
+          ? payload[0]
+          : payload.find((item) => item.url_resolved === selectedStation.streamUrl) ??
+            payload.find((item) => item.name?.trim().toLowerCase() === normalizedName) ??
+            payload[0];
+        const listeners = Number(match?.listeners);
+        if (!Number.isFinite(listeners) || listeners < 0) {
+          setLiveListenerCount(null);
+          return;
+        }
+        setLiveListenerCount(Math.round(listeners));
       } catch {
-        // The last known listener count remains visible when the directory is offline.
+        setLiveListenerCount(null);
       }
     };
     void refreshListeners();
     const timer = setInterval(() => void refreshListeners(), 30000);
     return () => clearInterval(timer);
-  }, [selectedStation.directoryUuid, selectedStation.id]);
+  }, [selectedStation.directoryUuid, selectedStation.id, selectedStation.name, selectedStation.streamUrl]);
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
@@ -313,6 +328,7 @@ export default function HomeScreen() {
   };
 
   const selectStation = (station: RadioStation) => {
+    setLiveListenerCount(null);
     setSelectedStation(station);
     void AsyncStorage.setItem(SELECTED_STATION_KEY, station.id);
     player.replace(station.streamUrl);
@@ -520,11 +536,7 @@ export default function HomeScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>РАДИО БЕЗ НАУШНИКОВ</Text>
-            <Text style={styles.title}>
-              {selectedStation.listenerCount != null
-                ? `${formatListenerCount(selectedStation.listenerCount)} слушателей`
-                : "Слушатели онлайн"}
-            </Text>
+            <Text style={styles.title}>Твой эфир.</Text>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -535,7 +547,9 @@ export default function HomeScreen() {
             <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={volume === 0 ? COLORS.danger : COLORS.teal} />
             <View style={[styles.liveDot, { backgroundColor: statusColor }]} />
             <Text style={[styles.liveText, isPlaying && styles.liveTextActive]}>
-              {isPlaying ? "ОНЛАЙН" : "ПАУЗА"}
+              {liveListenerCount == null
+                ? "— СЛУШАТЕЛЕЙ ОНЛАЙН"
+                : `${formatListenerCount(liveListenerCount)} СЛУШАТЕЛЕЙ ОНЛАЙН`}
             </Text>
           </Pressable>
         </View>
