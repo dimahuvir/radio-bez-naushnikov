@@ -240,6 +240,24 @@ export default function HomeScreen() {
   useEffect(() => {
     const refreshListeners = async () => {
       try {
+        const somaChannelId = selectedStation.streamUrl.toLowerCase().includes("groovesalad")
+          ? "groovesalad"
+          : selectedStation.streamUrl.toLowerCase().includes("defcon")
+            ? "defcon"
+            : null;
+        if (somaChannelId) {
+          const somaResponse = await fetch("https://api.somafm.com/channels.json");
+          if (!somaResponse.ok) throw new Error("soma listeners");
+          const somaPayload = await somaResponse.json() as {
+            channels?: { id?: string; listeners?: string | number }[];
+          };
+          const somaChannel = somaPayload.channels?.find((channel) => channel.id === somaChannelId);
+          const somaListeners = Number(somaChannel?.listeners);
+          if (Number.isFinite(somaListeners) && somaListeners >= 0) {
+            setLiveListenerCount(Math.round(somaListeners));
+            return;
+          }
+        }
         const endpoint = selectedStation.directoryUuid
           ? `${RADIO_BROWSER_API}/json/stations/byuuid/${selectedStation.directoryUuid}`
           : `${RADIO_BROWSER_API}/json/stations/search?${new URLSearchParams({
@@ -548,7 +566,7 @@ export default function HomeScreen() {
             <View style={[styles.liveDot, { backgroundColor: statusColor }]} />
             <Text style={[styles.liveText, isPlaying && styles.liveTextActive]}>
               {liveListenerCount == null
-                ? "— СЛУШАТЕЛЕЙ ОНЛАЙН"
+                ? "НЕТ ДАННЫХ ОНЛАЙН"
                 : `${formatListenerCount(liveListenerCount)} СЛУШАТЕЛЕЙ ОНЛАЙН`}
             </Text>
           </Pressable>
