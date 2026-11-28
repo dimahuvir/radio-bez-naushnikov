@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Animated,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -133,6 +134,7 @@ export default function HomeScreen() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMessage, setRecordingMessage] = useState("");
   const [liveListenerCount, setLiveListenerCount] = useState<number | null>(null);
+  const [catalogPage, setCatalogPage] = useState(0);
   const [waveAnimations] = useState(() =>
     Array.from({ length: 24 }, () => new Animated.Value(0.45)),
   );
@@ -220,6 +222,21 @@ export default function HomeScreen() {
 
   const isPlaying = status.playing;
   const hasError = Boolean(status.error);
+  const changeCatalogPage = useCallback((nextPage: number) => {
+    const page = Math.max(0, Math.min(2, nextPage));
+    setCatalogPage(page);
+    setIsDirectoryOpen(page === 1);
+    setFilter(page === 2 ? "favorites" : "all");
+    if (page === 1 && directoryCountries.length === 0) void loadDirectoryCountries();
+  }, [directoryCountries.length]);
+  const catalogPanHandlers = useMemo(() => PanResponder.create({
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        Math.abs(gesture.dx) > Math.abs(gesture.dy) && Math.abs(gesture.dx) > 12,
+      onPanResponderRelease: (_, gesture) => {
+        if (gesture.dx < -45) changeCatalogPage(catalogPage + 1);
+        if (gesture.dx > 45) changeCatalogPage(catalogPage - 1);
+      },
+    }).panHandlers, [catalogPage, changeCatalogPage]);
   const visibleDirectoryCountries = directoryCountries.filter((country) =>
     country.name.toLowerCase().includes(directoryCountryQuery.trim().toLowerCase()),
   );
@@ -451,7 +468,7 @@ export default function HomeScreen() {
     }
   };
 
-  const loadDirectoryCountries = async () => {
+  async function loadDirectoryCountries() {
     setIsDirectoryLoading(true);
     setDirectoryMessage("");
     try {
@@ -467,7 +484,7 @@ export default function HomeScreen() {
     } finally {
       setIsDirectoryLoading(false);
     }
-  };
+  }
 
   const openStationDirectory = () => {
     setIsDirectoryOpen(true);
@@ -643,6 +660,14 @@ export default function HomeScreen() {
           )}
         </ImageBackground>
 
+        <View style={styles.catalogPager} {...catalogPanHandlers}>
+          <View style={styles.swipeHint}>
+            <Text style={styles.swipeHintText}>
+              {catalogPage === 0 ? "КАТАЛОГ СТАНЦИЙ" : catalogPage === 1 ? "СТАНЦИИ ПО СТРАНАМ" : "ИЗБРАННЫЕ СТАНЦИИ"}
+            </Text>
+            <Text style={styles.swipeHintArrow}>←  свайп  →</Text>
+          </View>
+
         <View style={styles.controlsPanel}>
           <View style={styles.controlHeader}>
             <View>
@@ -682,15 +707,15 @@ export default function HomeScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Найти радиостанцию по стране"
-              onPress={openStationDirectory}
-              style={[styles.addStationButton, isDirectoryOpen && styles.filterButtonActive]}
+              onPress={() => { changeCatalogPage(1); openStationDirectory(); }}
+              style={[styles.addStationButton, catalogPage === 1 && styles.filterButtonActive]}
             >
               <MaterialIcons name="public" size={16} color={COLORS.teal} />
             </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Добавить свою радиостанцию"
-              onPress={() => setIsAddFormOpen((open) => !open)}
+              onPress={() => { changeCatalogPage(0); setIsAddFormOpen((open) => !open); }}
               style={[styles.addStationButton, isAddFormOpen && styles.filterButtonActive]}
             >
               <MaterialIcons name="add" size={16} color={COLORS.teal} />
@@ -698,8 +723,8 @@ export default function HomeScreen() {
             {(["all", "favorites"] as Filter[]).map((item) => (
               <Pressable
                 key={item}
-                onPress={() => setFilter(item)}
-                style={[styles.filterButton, filter === item && styles.filterButtonActive]}
+                onPress={() => changeCatalogPage(item === "favorites" ? 2 : 0)}
+                style={[styles.filterButton, catalogPage === (item === "favorites" ? 2 : 0) && styles.filterButtonActive]}
               >
                 <Text style={[styles.filterText, filter === item && styles.filterTextActive]}>
                   {item === "all" ? "Все" : "Избранное"}
@@ -915,6 +940,8 @@ export default function HomeScreen() {
           )}
         </View>
 
+        </View>
+
         <Text style={styles.footerNote}>Интернет-радио · нужен мобильный интернет или Wi‑Fi</Text>
       </ScrollView>
     </ScreenContainer>
@@ -927,6 +954,28 @@ const styles = StyleSheet.create({
     paddingTop: 18,
     paddingBottom: 34,
     gap: 18,
+  },
+  catalogPager: {
+    gap: 12,
+  },
+  swipeHint: {
+    minHeight: 25,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 2,
+  },
+  swipeHintText: {
+    color: COLORS.muted,
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 1.3,
+  },
+  swipeHintArrow: {
+    color: COLORS.teal,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.8,
   },
   header: {
     flexDirection: "row",
