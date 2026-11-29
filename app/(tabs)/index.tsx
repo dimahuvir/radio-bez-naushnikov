@@ -38,6 +38,7 @@ const COLORS = {
 const VOLUME_LEVELS = [0.2, 0.4, 0.6, 0.8, 1, 1.2];
 const SELECTED_STATION_KEY = "radio-selected-station";
 const CUSTOM_STATIONS_KEY = "radio-custom-stations";
+const HIDDEN_STATIONS_KEY = "radio-hidden-stations";
 const RADIO_BROWSER_API = "https://all.api.radio-browser.info";
 const RAP_REFERENCE_STATION_ID = "us-only-rap-radio";
 
@@ -115,6 +116,7 @@ export default function HomeScreen() {
   // 1.2 — усиленный программный уровень, если его поддерживает аудиодрайвер.
   const [volume, setVolume] = useState(1.2);
   const [customStations, setCustomStations] = useState<RadioStation[]>([]);
+  const [hiddenStationIds, setHiddenStationIds] = useState<string[]>([]);
   const [isAddFormOpen, setIsAddFormOpen] = useState(false);
   const [newStationName, setNewStationName] = useState("");
   const [newStationCountry, setNewStationCountry] = useState("");
@@ -169,6 +171,15 @@ export default function HomeScreen() {
   useEffect(() => {
     const loadCustomStations = async () => {
       const saved = await AsyncStorage.getItem(CUSTOM_STATIONS_KEY);
+      const savedHidden = await AsyncStorage.getItem(HIDDEN_STATIONS_KEY);
+      if (savedHidden) {
+        try {
+          const hidden = JSON.parse(savedHidden);
+          if (Array.isArray(hidden)) setHiddenStationIds(hidden.filter((id): id is string => typeof id === "string"));
+        } catch {
+          // Ignore a damaged hidden-stations list and keep the built-in catalog visible.
+        }
+      }
       if (!saved) return;
       try {
         const raw = JSON.parse(saved) as Partial<RadioStation>[];
@@ -206,19 +217,20 @@ export default function HomeScreen() {
   }, [player, selectedStation]);
 
   const visibleStations = useMemo(() => {
-    const stations = [...RADIO_STATIONS, ...customStations];
+    const stations = [...RADIO_STATIONS, ...customStations].filter((station) => !hiddenStationIds.includes(station.id));
     return stations.filter((station) =>
       (filter === "favorites" ? favorites.includes(station.id) : true) &&
       (countryFilter === "Все страны" || station.country === countryFilter),
     );
-  }, [countryFilter, customStations, favorites, filter]);
+  }, [countryFilter, customStations, favorites, filter, hiddenStationIds]);
 
   const countryOptions = useMemo(() => {
     const countries = [...RADIO_STATIONS, ...customStations]
+      .filter((station) => !hiddenStationIds.includes(station.id))
       .map((station) => station.country)
       .filter((country): country is string => typeof country === "string" && country.trim().length > 0);
     return ["Все страны", ...Array.from(new Set(countries))];
-  }, [customStations]);
+  }, [customStations, hiddenStationIds]);
 
   const isPlaying = status.playing;
   const hasError = Boolean(status.error);
@@ -349,13 +361,20 @@ export default function HomeScreen() {
     );
   };
 
-  const deleteCustomStation = async (station: RadioStation) => {
+  const deleteStation = async (station: RadioStation) => {
     const nextStations = customStations.filter((item) => item.id !== station.id);
+    const nextHiddenIds = hiddenStationIds.includes(station.id)
+      ? hiddenStationIds
+      : [...hiddenStationIds, station.id];
     await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
+    await AsyncStorage.setItem(HIDDEN_STATIONS_KEY, JSON.stringify(nextHiddenIds));
     setCustomStations(nextStations);
+    setHiddenStationIds(nextHiddenIds);
     setFavorites((current) => current.filter((id) => id !== station.id));
     if (selectedStation.id === station.id) {
-      const fallbackStation = RADIO_STATIONS[0];
+      const fallbackStation = [...RADIO_STATIONS, ...nextStations].find((item) =>
+        item.id !== station.id && !nextHiddenIds.includes(item.id),
+      ) ?? RADIO_STATIONS[0];
       setSelectedStation(fallbackStation);
       await AsyncStorage.setItem(SELECTED_STATION_KEY, fallbackStation.id);
       player.pause();
@@ -885,7 +904,7 @@ export default function HomeScreen() {
             visibleStations.map((station) => {
               const isSelected = station.id === selectedStation.id;
               const isFavorite = favorites.includes(station.id);
-              const canDelete = station.id.startsWith("custom-") || station.id.startsWith("directory-");
+              const canDelete = true;
               return (
                 <Pressable
                   key={station.id}
@@ -926,7 +945,7 @@ export default function HomeScreen() {
                       hitSlop={10}
                       onPress={(event) => {
                         event.stopPropagation();
-                        void deleteCustomStation(station);
+                        void deleteStation(station);
                       }}
                       style={styles.deleteStationButton}
                     >
