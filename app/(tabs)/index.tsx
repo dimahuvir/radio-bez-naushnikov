@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
+  Easing,
   PanResponder,
   Pressable,
   ScrollView,
@@ -41,6 +42,7 @@ const CUSTOM_STATIONS_KEY = "radio-custom-stations";
 const HIDDEN_STATIONS_KEY = "radio-hidden-stations";
 const RADIO_BROWSER_API = "https://all.api.radio-browser.info";
 const RAP_REFERENCE_STATION_ID = "us-only-rap-radio";
+const SLEEP_TIMER_OPTIONS = [0, 15, 30, 60, 90] as const;
 
 function setPlayerVolume(player: AudioPlayer, value: number) {
   Reflect.set(player, "volume", value);
@@ -48,8 +50,6 @@ function setPlayerVolume(player: AudioPlayer, value: number) {
 
 function getStationVolume(station: RadioStation, masterVolume: number) {
   if (masterVolume === 0 || station.id === RAP_REFERENCE_STATION_ID) return masterVolume;
-  // Потоки имеют разную мастер-громкость. Мягко поднимаем остальные, но
-  // оставляем запас, чтобы не перегружать динамик и не усиливать шум слишком сильно.
   return Math.min(1.5, masterVolume * 1.25);
 }
 
@@ -61,14 +61,10 @@ async function checkStreamAvailability(streamUrl: string) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 7000);
     try {
-      const response = await fetch(streamUrl, {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      });
+      const response = await fetch(streamUrl, { method: "GET", headers, signal: controller.signal });
       if (response.ok || response.status === 206) return true;
     } catch {
-      // Try once more without a Range header: some Icecast servers reject it.
+      // retry without Range
     } finally {
       clearTimeout(timeout);
       controller.abort();
@@ -77,12 +73,7 @@ async function checkStreamAvailability(streamUrl: string) {
   return false;
 }
 
-type DirectoryCountry = {
-  name: string;
-  countrycode: string;
-  stationcount: number;
-};
-
+type DirectoryCountry = { name: string; countrycode: string; stationcount: number };
 type DirectoryStation = {
   stationuuid: string;
   name: string;
@@ -100,7 +91,7 @@ type DirectoryStation = {
 function countryCodeToFlag(code?: string | null) {
   const normalized = String(code ?? "").trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(normalized)) return "🌐";
-  return [...normalized].map((letter) => String.fromCodePoint(letter.charCodeAt(0) + 127397)).join("");
+  return [...normalized].map((l) => String.fromCodePoint(l.charCodeAt(0) + 127397)).join("");
 }
 
 function formatListenerCount(value?: number | null) {
@@ -108,12 +99,18 @@ function formatListenerCount(value?: number | null) {
   return new Intl.NumberFormat("ru-RU").format(Math.round(value));
 }
 
+function formatClock(totalSeconds: number) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
 export default function HomeScreen() {
   const [selectedStation, setSelectedStation] = useState<RadioStation>(RADIO_STATIONS[0]);
   const [favorites, setFavorites] = useState<string[]>(["us-only-rap-radio"]);
   const [filter, setFilter] = useState<Filter>("all");
   const [countryFilter, setCountryFilter] = useState("Все страны");
-  // 1.2 — усиленный программный уровень, если его поддерживает аудиодрайвер.
   const [volume, setVolume] = useState(1.2);
   const [customStations, setCustomStations] = useState<RadioStation[]>([]);
   const [hiddenStationIds, setHiddenStationIds] = useState<string[]>([]);
@@ -135,10 +132,22 @@ export default function HomeScreen() {
   const [directoryStationQuery, setDirectoryStationQuery] = useState("");
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMessage, setRecordingMessage] = useState("");
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [liveListenerCount, setLiveListenerCount] = useState<number | null>(null);
   const [catalogPage, setCatalogPage] = useState(0);
-  const [waveAnimations] = useState(() =>
-    Array.from({ length: 24 }, () => new Animated.Value(0.45)),
+  const [controlPage, setControlPage] = useState(0); // 0 = громкость, 1 = поиск
+  const [stationQuery, setStationQuery] = useState("");
+  const [sleepMinutes, setSleepMinutes] = useState<number>(0);
+  const [sleepRemaining, setSleepRemaining] = useState(0);
+
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+  const waveAnimations = useMemo(
+    () => Array.from({ length: 28 }, () => new Animated.Value(0.45)),
+    [],
+  );
+  const secondaryWave = useMemo(
+    () => Array.from({ length: 14 }, () => new Animated.Value(0.5)),
+    [],
   );
 
   const startupPlayer = useAudioPlayer(require("../../assets/audio/app-open.wav"));
@@ -157,11 +166,13 @@ export default function HomeScreen() {
       playsInSilentMode: true,
       shouldPlayInBackground: true,
       shouldRouteThroughEarpiece: false,
-    }).then(() => {
-      if (!active) return;
-      Reflect.set(startupPlayer, "volume", 0.7);
-      startupPlayer.play();
-    }).catch(() => undefined);
+    })
+      .then(() => {
+        if (!active) return;
+        Reflect.set(startupPlayer, "volume", 0.7);
+        startupPlayer.play();
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
       startupPlayer.pause();
@@ -175,9 +186,10 @@ export default function HomeScreen() {
       if (savedHidden) {
         try {
           const hidden = JSON.parse(savedHidden);
-          if (Array.isArray(hidden)) setHiddenStationIds(hidden.filter((id): id is string => typeof id === "string"));
+          if (Array.isArray(hidden))
+            setHiddenStationIds(hidden.filter((id): id is string => typeof id === "string"));
         } catch {
-          // Ignore a damaged hidden-stations list and keep the built-in catalog visible.
+          // ignore
         }
       }
       if (!saved) return;
@@ -185,16 +197,25 @@ export default function HomeScreen() {
         const raw = JSON.parse(saved) as Partial<RadioStation>[];
         const parsed = Array.isArray(raw)
           ? raw
-              .filter((station) => station && typeof station.id === "string" && typeof station.name === "string" && typeof station.streamUrl === "string")
-              .map((station) => ({
-                ...station,
-                country: station.country || station.location || "Мир",
-                countryFlag: station.countryFlag || "🌐",
-              } as RadioStation))
+              .filter(
+                (s) =>
+                  s &&
+                  typeof s.id === "string" &&
+                  typeof s.name === "string" &&
+                  typeof s.streamUrl === "string",
+              )
+              .map(
+                (s) =>
+                  ({
+                    ...s,
+                    country: s.country || s.location || "Мир",
+                    countryFlag: s.countryFlag || "🌐",
+                  }) as RadioStation,
+              )
           : [];
         setCustomStations(parsed);
         const selectedId = await AsyncStorage.getItem(SELECTED_STATION_KEY);
-        const savedStation = parsed.find((station) => station.id === selectedId);
+        const savedStation = parsed.find((s) => s.id === selectedId);
         if (savedStation) setSelectedStation(savedStation);
       } catch {
         setStationFormMessage("Не удалось загрузить пользовательские станции");
@@ -217,43 +238,80 @@ export default function HomeScreen() {
   }, [player, selectedStation]);
 
   const visibleStations = useMemo(() => {
-    const stations = [...RADIO_STATIONS, ...customStations].filter((station) => !hiddenStationIds.includes(station.id));
-    return stations.filter((station) =>
-      (filter === "favorites" ? favorites.includes(station.id) : true) &&
-      (countryFilter === "Все страны" || station.country === countryFilter),
-    );
-  }, [countryFilter, customStations, favorites, filter, hiddenStationIds]);
+    const q = stationQuery.trim().toLowerCase();
+    return [...RADIO_STATIONS, ...customStations]
+      .filter((s) => !hiddenStationIds.includes(s.id))
+      .filter((s) =>
+        filter === "favorites" ? favorites.includes(s.id) : true,
+      )
+      .filter(
+        (s) => countryFilter === "Все страны" || s.country === countryFilter,
+      )
+      .filter((s) =>
+        q.length === 0
+          ? true
+          : s.name.toLowerCase().includes(q) ||
+            s.genre.toLowerCase().includes(q) ||
+            (s.location ?? "").toLowerCase().includes(q),
+      );
+  }, [countryFilter, customStations, favorites, filter, hiddenStationIds, stationQuery]);
 
   const countryOptions = useMemo(() => {
     const countries = [...RADIO_STATIONS, ...customStations]
-      .filter((station) => !hiddenStationIds.includes(station.id))
-      .map((station) => station.country)
-      .filter((country): country is string => typeof country === "string" && country.trim().length > 0);
+      .filter((s) => !hiddenStationIds.includes(s.id))
+      .map((s) => s.country)
+      .filter((c): c is string => typeof c === "string" && c.trim().length > 0);
     return ["Все страны", ...Array.from(new Set(countries))];
   }, [customStations, hiddenStationIds]);
 
   const isPlaying = status.playing;
   const hasError = Boolean(status.error);
-  const changeCatalogPage = useCallback((nextPage: number) => {
-    const page = Math.max(0, Math.min(2, nextPage));
-    setCatalogPage(page);
-    setIsDirectoryOpen(page === 1);
-    setFilter(page === 2 ? "favorites" : "all");
-    if (page === 1 && directoryCountries.length === 0) void loadDirectoryCountries();
-  }, [directoryCountries.length]);
-  const catalogPanHandlers = useMemo(() => PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gesture) =>
-        Math.abs(gesture.dx) > Math.abs(gesture.dy) && Math.abs(gesture.dx) > 12,
-      onPanResponderRelease: (_, gesture) => {
-        if (gesture.dx < -45) changeCatalogPage(catalogPage + 1);
-        if (gesture.dx > 45) changeCatalogPage(catalogPage - 1);
-      },
-    }).panHandlers, [catalogPage, changeCatalogPage]);
-  const visibleDirectoryCountries = directoryCountries.filter((country) =>
-    country.name.toLowerCase().includes(directoryCountryQuery.trim().toLowerCase()),
+  const isBuffering = !isPlaying && !hasError && Boolean(status.isBuffering);
+
+  // ===== Свайп по каталогу (3 страницы) =====
+  const changeCatalogPage = useCallback(
+    (nextPage: number) => {
+      const page = Math.max(0, Math.min(2, nextPage));
+      setCatalogPage(page);
+      setIsDirectoryOpen(page === 1);
+      setFilter(page === 2 ? "favorites" : "all");
+      if (page === 1 && directoryCountries.length === 0) void loadDirectoryCountries();
+    },
+    [directoryCountries.length],
   );
-  const visibleDirectoryStations = directoryStations.filter((station) =>
-    station.name.toLowerCase().includes(directoryStationQuery.trim().toLowerCase()),
+
+  const catalogPanHandlers = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) =>
+          Math.abs(g.dx) > Math.abs(g.dy) && Math.abs(g.dx) > 12,
+        onPanResponderRelease: (_, g) => {
+          if (g.dx < -45) changeCatalogPage(catalogPage + 1);
+          if (g.dx > 45) changeCatalogPage(catalogPage - 1);
+        },
+      }).panHandlers,
+    [catalogPage, changeCatalogPage],
+  );
+
+  // ===== Свайп по панели громкость ↔ поиск =====
+  const controlPanHandlers = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) =>
+          Math.abs(g.dx) > Math.abs(g.dy) && Math.abs(g.dx) > 14,
+        onPanResponderRelease: (_, g) => {
+          if (g.dx < -40) setControlPage(1);
+          if (g.dx > 40) setControlPage(0);
+        },
+      }).panHandlers,
+    [],
+  );
+
+  const visibleDirectoryCountries = directoryCountries.filter((c) =>
+    c.name.toLowerCase().includes(directoryCountryQuery.trim().toLowerCase()),
+  );
+  const visibleDirectoryStations = directoryStations.filter((s) =>
+    s.name.toLowerCase().includes(directoryStationQuery.trim().toLowerCase()),
   );
 
   useEffect(() => {
@@ -266,24 +324,59 @@ export default function HomeScreen() {
     return () => clearInterval(timer);
   }, []);
 
+  // Таймер записи
+  useEffect(() => {
+    if (!isRecording) {
+      setRecordingSeconds(0);
+      return;
+    }
+    const timer = setInterval(() => setRecordingSeconds((v) => v + 1), 1000);
+    return () => clearInterval(timer);
+  }, [isRecording]);
+
+  // Пульсация FAB при записи
+  useEffect(() => {
+    if (!isRecording) {
+      pulseAnim.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.18,
+          duration: 650,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 650,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isRecording, pulseAnim]);
+
+  // Онлайн-слушатели
   useEffect(() => {
     const refreshListeners = async () => {
       try {
         const somaChannelId = selectedStation.streamUrl.toLowerCase().includes("groovesalad")
           ? "groovesalad"
           : selectedStation.streamUrl.toLowerCase().includes("defcon")
-            ? "defcon"
-            : null;
+          ? "defcon"
+          : null;
         if (somaChannelId) {
-          const somaResponse = await fetch("https://api.somafm.com/channels.json");
-          if (!somaResponse.ok) throw new Error("soma listeners");
-          const somaPayload = await somaResponse.json() as {
-            channels?: { id?: string; listeners?: string | number }[];
-          };
-          const somaChannel = somaPayload.channels?.find((channel) => channel.id === somaChannelId);
-          const somaListeners = Number(somaChannel?.listeners);
-          if (Number.isFinite(somaListeners) && somaListeners >= 0) {
-            setLiveListenerCount(Math.round(somaListeners));
+          const r = await fetch("https://api.somafm.com/channels.json");
+          if (!r.ok) throw new Error("soma listeners");
+          const j = (await r.json()) as { channels?: { id?: string; listeners?: string | number }[] };
+          const ch = j.channels?.find((c) => c.id === somaChannelId);
+          const v = Number(ch?.listeners);
+          if (Number.isFinite(v) && v >= 0) {
+            setLiveListenerCount(Math.round(v));
             return;
           }
         }
@@ -296,14 +389,14 @@ export default function HomeScreen() {
               order: "votes",
               reverse: "true",
             }).toString()}`;
-        const response = await fetch(endpoint);
-        if (!response.ok) return;
-        const payload = await response.json() as { name?: string; url_resolved?: string; listeners?: number }[];
-        const normalizedName = selectedStation.name.trim().toLowerCase();
+        const res = await fetch(endpoint);
+        if (!res.ok) return;
+        const payload = (await res.json()) as { name?: string; url_resolved?: string; listeners?: number }[];
+        const n = selectedStation.name.trim().toLowerCase();
         const match = selectedStation.directoryUuid
           ? payload[0]
-          : payload.find((item) => item.url_resolved === selectedStation.streamUrl) ??
-            payload.find((item) => item.name?.trim().toLowerCase() === normalizedName) ??
+          : payload.find((i) => i.url_resolved === selectedStation.streamUrl) ??
+            payload.find((i) => i.name?.trim().toLowerCase() === n) ??
             payload[0];
         const listeners = Number(match?.listeners);
         if (!Number.isFinite(listeners) || listeners < 0) {
@@ -318,40 +411,66 @@ export default function HomeScreen() {
     void refreshListeners();
     const timer = setInterval(() => void refreshListeners(), 30000);
     return () => clearInterval(timer);
-  }, [selectedStation.directoryUuid, selectedStation.id, selectedStation.name, selectedStation.streamUrl]);
+  }, [
+    selectedStation.directoryUuid,
+    selectedStation.id,
+    selectedStation.name,
+    selectedStation.streamUrl,
+  ]);
 
+  // Визуализация
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
-
     if (isPlaying) {
-      const animateWave = () => {
-        waveAnimations.forEach((value, index) => {
-          const distanceFromCenter = Math.abs(index - (waveAnimations.length - 1) / 2);
-          Animated.timing(value, {
-            toValue: 0.28 + Math.random() * (1.35 - Math.min(distanceFromCenter, 8) * 0.06),
-            duration: 150 + Math.round(Math.random() * 180),
+      const animate = () => {
+        waveAnimations.forEach((v, i) => {
+          const d = Math.abs(i - (waveAnimations.length - 1) / 2);
+          Animated.timing(v, {
+            toValue: 0.28 + Math.random() * (1.35 - Math.min(d, 10) * 0.05),
+            duration: 140 + Math.round(Math.random() * 180),
+            useNativeDriver: true,
+          }).start();
+        });
+        secondaryWave.forEach((v, i) => {
+          Animated.timing(v, {
+            toValue: 0.3 + Math.random() * (1.0 - (i % 3) * 0.1),
+            duration: 180 + Math.round(Math.random() * 200),
             useNativeDriver: true,
           }).start();
         });
       };
-
-      animateWave();
-      interval = setInterval(animateWave, 210);
+      animate();
+      interval = setInterval(animate, 180);
     } else {
-      waveAnimations.forEach((value) => {
-        Animated.timing(value, {
-          toValue: 0.5,
-          duration: 220,
-          useNativeDriver: true,
-        }).start();
+      [...waveAnimations, ...secondaryWave].forEach((v) => {
+        Animated.timing(v, { toValue: 0.5, duration: 220, useNativeDriver: true }).start();
       });
     }
-
     return () => {
       if (interval) clearInterval(interval);
-      waveAnimations.forEach((value) => value.stopAnimation());
+      [...waveAnimations, ...secondaryWave].forEach((v) => v.stopAnimation());
     };
-  }, [isPlaying, waveAnimations]);
+  }, [isPlaying, waveAnimations, secondaryWave]);
+
+  // Таймер сна
+  useEffect(() => {
+    if (sleepMinutes === 0) {
+      setSleepRemaining(0);
+      return;
+    }
+    setSleepRemaining(sleepMinutes * 60);
+    const timer = setInterval(() => {
+      setSleepRemaining((prev) => {
+        if (prev <= 1) {
+          player.pause();
+          setSleepMinutes(0);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sleepMinutes, player]);
 
   const toggleFavorite = (stationId: string) => {
     setFavorites((current) =>
@@ -362,7 +481,7 @@ export default function HomeScreen() {
   };
 
   const deleteStation = async (station: RadioStation) => {
-    const nextStations = customStations.filter((item) => item.id !== station.id);
+    const nextStations = customStations.filter((i) => i.id !== station.id);
     const nextHiddenIds = hiddenStationIds.includes(station.id)
       ? hiddenStationIds
       : [...hiddenStationIds, station.id];
@@ -372,11 +491,12 @@ export default function HomeScreen() {
     setHiddenStationIds(nextHiddenIds);
     setFavorites((current) => current.filter((id) => id !== station.id));
     if (selectedStation.id === station.id) {
-      const fallbackStation = [...RADIO_STATIONS, ...nextStations].find((item) =>
-        item.id !== station.id && !nextHiddenIds.includes(item.id),
-      ) ?? RADIO_STATIONS[0];
-      setSelectedStation(fallbackStation);
-      await AsyncStorage.setItem(SELECTED_STATION_KEY, fallbackStation.id);
+      const fallback =
+        [...RADIO_STATIONS, ...nextStations].find(
+          (i) => i.id !== station.id && !nextHiddenIds.includes(i.id),
+        ) ?? RADIO_STATIONS[0];
+      setSelectedStation(fallback);
+      await AsyncStorage.setItem(SELECTED_STATION_KEY, fallback.id);
       player.pause();
     }
   };
@@ -398,8 +518,20 @@ export default function HomeScreen() {
     }
   };
 
-  const stopPlayback = () => {
-    player.pause();
+  const stopPlayback = () => player.pause();
+
+  const playNextStation = () => {
+    if (visibleStations.length === 0) return;
+    const idx = visibleStations.findIndex((s) => s.id === selectedStation.id);
+    const next = visibleStations[(idx + 1) % visibleStations.length];
+    selectStation(next);
+  };
+
+  const playPrevStation = () => {
+    if (visibleStations.length === 0) return;
+    const idx = visibleStations.findIndex((s) => s.id === selectedStation.id);
+    const prev = visibleStations[(idx - 1 + visibleStations.length) % visibleStations.length];
+    selectStation(prev);
   };
 
   const toggleRecording = async () => {
@@ -423,9 +555,7 @@ export default function HomeScreen() {
     }
   };
 
-  const toggleMute = () => {
-    setVolume((current) => (current === 0 ? 1.2 : 0));
-  };
+  const toggleMute = () => setVolume((v) => (v === 0 ? 1.2 : 0));
 
   const resetStationForm = () => {
     setNewStationName("");
@@ -445,13 +575,12 @@ export default function HomeScreen() {
       return;
     }
     try {
-      const parsedUrl = new URL(streamUrl);
-      if (!/^https?:$/.test(parsedUrl.protocol)) throw new Error("protocol");
+      const parsed = new URL(streamUrl);
+      if (!/^https?:$/.test(parsed.protocol)) throw new Error("protocol");
     } catch {
       setStationFormMessage("Ссылка должна начинаться с http:// или https://");
       return;
     }
-
     setIsCheckingStation(true);
     setStationFormMessage("Проверяю доступность потока…");
     try {
@@ -471,9 +600,9 @@ export default function HomeScreen() {
         streamUrl,
         accent: "#C58BFF",
       };
-      const nextStations = [...customStations, station];
-      await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
-      setCustomStations(nextStations);
+      const next = [...customStations, station];
+      await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(next));
+      setCustomStations(next);
       setStationFormMessage("Станция добавлена и доступна для прослушивания");
       setIsAddFormOpen(false);
       setNewStationName("");
@@ -491,13 +620,21 @@ export default function HomeScreen() {
     setIsDirectoryLoading(true);
     setDirectoryMessage("");
     try {
-      const response = await fetch(`${RADIO_BROWSER_API}/json/countries?hidebroken=true&order=stationcount&reverse=true&limit=80`);
-      if (!response.ok) throw new Error("countries");
-      const payload = await response.json();
+      const r = await fetch(
+        `${RADIO_BROWSER_API}/json/countries?hidebroken=true&order=stationcount&reverse=true&limit=80`,
+      );
+      if (!r.ok) throw new Error("countries");
+      const payload = await r.json();
       const countries = Array.isArray(payload) ? (payload as DirectoryCountry[]) : [];
-      setDirectoryCountries(countries.filter((country) =>
-        country && typeof country.name === "string" && country.name.length > 0 && Number(country.stationcount) > 0,
-      ));
+      setDirectoryCountries(
+        countries.filter(
+          (c) =>
+            c &&
+            typeof c.name === "string" &&
+            c.name.length > 0 &&
+            Number(c.stationcount) > 0,
+        ),
+      );
     } catch {
       setDirectoryMessage("Не удалось загрузить список стран. Проверь интернет");
     } finally {
@@ -525,15 +662,20 @@ export default function HomeScreen() {
         reverse: "true",
         limit: "30",
       });
-      const response = await fetch(`${RADIO_BROWSER_API}/json/stations/search?${params.toString()}`);
-      if (!response.ok) throw new Error("stations");
-      const payload = await response.json();
+      const r = await fetch(`${RADIO_BROWSER_API}/json/stations/search?${params.toString()}`);
+      if (!r.ok) throw new Error("stations");
+      const payload = await r.json();
       const stations = Array.isArray(payload) ? (payload as DirectoryStation[]) : [];
-      const validStations = stations.filter((station) =>
-        station && typeof station.stationuuid === "string" && typeof station.name === "string" && station.name.length > 0 && Boolean(station.url_resolved || station.url),
+      const valid = stations.filter(
+        (s) =>
+          s &&
+          typeof s.stationuuid === "string" &&
+          typeof s.name === "string" &&
+          s.name.length > 0 &&
+          Boolean(s.url_resolved || s.url),
       );
-      setDirectoryStations(validStations);
-      if (validStations.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
+      setDirectoryStations(valid);
+      if (valid.length === 0) setDirectoryMessage("В этой стране нет доступных станций");
     } catch {
       setDirectoryMessage("Не удалось загрузить станции этой страны");
     } finally {
@@ -558,18 +700,20 @@ export default function HomeScreen() {
         description: `${station.codec || "Поток"}${station.bitrate ? ` · ${station.bitrate} kbps` : ""}`,
         location: station.country || directoryCountry?.name || "Мир",
         country: station.country || directoryCountry?.name || "Мир",
-        countryFlag: countryCodeToFlag(station.countrycode || directoryCountry?.countrycode || ""),
+        countryFlag: countryCodeToFlag(
+          station.countrycode || directoryCountry?.countrycode || "",
+        ),
         streamUrl,
         accent: "#C58BFF",
         artworkUrl: station.favicon || undefined,
         listenerCount: Number(station.listeners) || 0,
         directoryUuid: station.stationuuid,
       };
-      const nextStations = customStations.some((item) => item.id === customStation.id)
+      const next = customStations.some((i) => i.id === customStation.id)
         ? customStations
         : [...customStations, customStation];
-      await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(nextStations));
-      setCustomStations(nextStations);
+      await AsyncStorage.setItem(CUSTOM_STATIONS_KEY, JSON.stringify(next));
+      setCustomStations(next);
       setStationFormMessage(`Добавлено: ${customStation.name}`);
       setDirectoryMessage(`Добавлено: ${customStation.name}`);
     } catch {
@@ -583,10 +727,8 @@ export default function HomeScreen() {
 
   return (
     <ScreenContainer containerClassName="bg-[#081B33]" safeAreaClassName="bg-[#081B33]">
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/* ===== Header ===== */}
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>РАДИО БЕЗ НАУШНИКОВ</Text>
@@ -598,22 +740,28 @@ export default function HomeScreen() {
             onPress={toggleMute}
             style={({ pressed }) => [styles.liveDotWrap, pressed && styles.pressed]}
           >
-            <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={volume === 0 ? COLORS.danger : COLORS.teal} />
+            <MaterialIcons
+              name={volume === 0 ? "volume-off" : "volume-up"}
+              size={24}
+              color={volume === 0 ? COLORS.danger : COLORS.teal}
+            />
             <View style={[styles.liveDot, { backgroundColor: statusColor }]} />
             <Text style={[styles.liveText, isPlaying && styles.liveTextActive]}>
               {liveListenerCount == null
                 ? "НЕТ ДАННЫХ ОНЛАЙН"
-                : `${formatListenerCount(liveListenerCount)} СЛУШАТЕЛЕЙ ОНЛАЙН`}
+                : `${formatListenerCount(liveListenerCount)} СЛУШАТЕЛЕЙ`}
             </Text>
           </Pressable>
         </View>
 
+        {/* ===== Hero (экран воспроизведения) ===== */}
         <ImageBackground
           source={selectedStation.artworkUrl ? { uri: selectedStation.artworkUrl } : undefined}
           imageStyle={styles.heroImage}
           style={styles.heroCard}
         >
           <View pointerEvents="none" style={styles.heroOverlay} />
+
           <View style={styles.heroTopRow}>
             <View style={styles.onSpeakerBadge}>
               <MaterialIcons name="volume-up" size={14} color={COLORS.teal} />
@@ -622,346 +770,576 @@ export default function HomeScreen() {
             <Text style={styles.location}>{selectedStation.location}</Text>
           </View>
 
-          <View style={styles.waveRow} accessibilityLabel="Визуализация радиосигнала">
-            <View style={[styles.waveGlow, isPlaying && styles.waveGlowActive]} />
-            {Array.from({ length: 24 }, (_, index) => 12 + ((index * 17) % 30)).map((height, index) => (
-              <Animated.View
-                key={`${height}-${index}`}
-                style={[
-                  styles.waveBar,
-                  index >= 9 && index <= 14 && styles.waveBarCenter,
-                  {
-                    height,
-                    backgroundColor: isPlaying
-                      ? index >= 9 && index <= 14 ? COLORS.tealSoft : COLORS.teal
-                      : COLORS.border,
-                    opacity: isPlaying ? 0.72 + (index % 4) * 0.07 : 1,
-                    transform: [{ scaleY: waveAnimations[index] }],
-                  },
-                ]}
-              />
-            ))}
+          {/* Двойная визуализация */}
+          <View style={styles.vizWrap} accessibilityLabel="Визуализация радиосигнала">
+            <View style={[styles.vizGlow, isPlaying && styles.vizGlowActive]} />
+            <View style={styles.waveRow}>
+              {waveAnimations.map((v, index) => {
+                const h = 14 + ((index * 17) % 34);
+                const isCenter = index >= 11 && index <= 16;
+                return (
+                  <Animated.View
+                    key={`w-${index}`}
+                    style={[
+                      styles.waveBar,
+                      isCenter && styles.waveBarCenter,
+                      {
+                        height: h,
+                        backgroundColor: isPlaying
+                          ? isCenter
+                            ? COLORS.tealSoft
+                            : COLORS.teal
+                          : COLORS.border,
+                        opacity: isPlaying ? 0.75 : 1,
+                        transform: [{ scaleY: v }],
+                      },
+                    ]}
+                  />
+                );
+              })}
+            </View>
+            <View style={styles.secondaryWaveRow}>
+              {secondaryWave.map((v, index) => (
+                <Animated.View
+                  key={`s-${index}`}
+                  style={[
+                    styles.secondaryBar,
+                    {
+                      backgroundColor: isPlaying ? COLORS.teal : COLORS.border,
+                      opacity: isPlaying ? 0.55 : 0.35,
+                      transform: [{ scaleY: v }],
+                    },
+                  ]}
+                />
+              ))}
+            </View>
           </View>
 
-          <Text style={styles.stationName}>{selectedStation.name}</Text>
-          <Text style={styles.stationGenre}>{selectedStation.genre.toUpperCase()}</Text>
-          <Text style={styles.description}>{selectedStation.description}</Text>
+          {/* Now playing */}
+          <View style={styles.nowPlaying}>
+            <Text style={styles.nowPlayingLabel}>СЕЙЧАС В ЭФИРЕ</Text>
+            <Text style={styles.stationName} numberOfLines={1}>
+              {selectedStation.name}
+            </Text>
+            <Text style={styles.stationGenre}>
+              {selectedStation.genre.toUpperCase()}
+            </Text>
+            <Text style={styles.description} numberOfLines={2}>
+              {selectedStation.description}
+            </Text>
+          </View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={isPlaying ? "Остановить эфир" : "Запустить эфир"}
-            onPress={isPlaying ? stopPlayback : startPlayback}
-            style={({ pressed }) => [styles.playButton, pressed && styles.pressed]}
-          >
-            <MaterialIcons
-              name={isPlaying ? "pause" : "play-arrow"}
-              size={34}
-              color={COLORS.background}
-            />
-            <Text style={styles.playButtonText}>{isPlaying ? "ОСТАНОВИТЬ" : "ВКЛЮЧИТЬ ЭФИР"}</Text>
-          </Pressable>
+          {/* Управление ⏮ ▶ ⏭ */}
+          <View style={styles.transport}>
+            <Pressable
+              onPress={playPrevStation}
+              accessibilityLabel="Предыдущая станция"
+              style={({ pressed }) => [styles.transportSmall, pressed && styles.pressed]}
+            >
+              <MaterialIcons name="skip-previous" size={26} color={COLORS.text} />
+            </Pressable>
+            <Pressable
+              onPress={isPlaying ? stopPlayback : startPlayback}
+              accessibilityLabel={isPlaying ? "Остановить эфир" : "Запустить эфир"}
+              style={({ pressed }) => [styles.playButton, pressed && styles.pressed]}
+            >
+              <MaterialIcons
+                name={isPlaying ? "pause" : "play-arrow"}
+                size={36}
+                color={COLORS.background}
+              />
+            </Pressable>
+            <Pressable
+              onPress={playNextStation}
+              accessibilityLabel="Следующая станция"
+              style={({ pressed }) => [styles.transportSmall, pressed && styles.pressed]}
+            >
+              <MaterialIcons name="skip-next" size={26} color={COLORS.text} />
+            </Pressable>
+          </View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={isRecording ? "Остановить запись эфира" : "Начать запись эфира"}
-            onPress={() => void toggleRecording()}
-            style={({ pressed }) => [styles.recordQuickButton, isRecording && styles.recordQuickButtonActive, pressed && styles.pressed]}
-          >
-            <MaterialIcons name={isRecording ? "stop" : "fiber-manual-record"} size={18} color={isRecording ? COLORS.text : COLORS.danger} />
-            <Text style={styles.recordQuickText}>{isRecording ? "ОСТАНОВИТЬ ЗАПИСЬ" : "ЗАПИСАТЬ ЭФИР"}</Text>
-          </Pressable>
-          {!!recordingMessage && <Text style={styles.recordingHint}>{recordingMessage}</Text>}
+          {isBuffering && (
+            <View style={styles.bufferingRow}>
+              <Animated.View style={[styles.bufferingDot, { transform: [{ scale: pulseAnim }] }]} />
+              <Text style={styles.bufferingText}>Буферизация эфира…</Text>
+            </View>
+          )}
 
           {hasError && (
             <Text style={styles.errorText}>
               Поток временно недоступен. Проверь интернет и попробуй ещё раз.
             </Text>
           )}
+
+          {/* FAB записи — круглая, справа снизу */}
+          <Animated.View
+            style={[
+              styles.recordFab,
+              isRecording && styles.recordFabActive,
+              { transform: [{ scale: pulseAnim }] },
+            ]}
+          >
+            <Pressable
+              onPress={() => void toggleRecording()}
+              accessibilityRole="button"
+              accessibilityLabel={isRecording ? "Остановить запись" : "Начать запись"}
+              style={({ pressed }) => [styles.recordFabInner, pressed && styles.pressed]}
+            >
+              <MaterialIcons
+                name={isRecording ? "stop" : "fiber-manual-record"}
+                size={22}
+                color={isRecording ? COLORS.text : COLORS.danger}
+              />
+            </Pressable>
+            {isRecording && (
+              <Text style={styles.recordTimer}>{formatClock(recordingSeconds)}</Text>
+            )}
+          </Animated.View>
         </ImageBackground>
 
+        {!!recordingMessage && <Text style={styles.recordingHint}>{recordingMessage}</Text>}
+
+        {/* ===== Панель громкость ↔ поиск ===== */}
+        <View style={styles.controlPager} {...controlPanHandlers}>
+          <View style={styles.swipeHint}>
+            <Text style={styles.swipeHintText}>
+              {controlPage === 0 ? "ГРОМКОСТЬ" : "ПОИСК СТАНЦИЙ"}
+            </Text>
+            <Text style={styles.swipeHintArrow}>
+              {controlPage === 0 ? "поиск  →" : "←  громкость"}
+            </Text>
+          </View>
+
+          {controlPage === 0 ? (
+            <View style={styles.controlsPanel}>
+              <View style={styles.controlHeader}>
+                <View>
+                  <Text style={styles.sectionLabel}>УРОВЕНЬ ЗВУКА</Text>
+                  <Text style={styles.volumeValue}>{Math.round(volume * 100)}%</Text>
+                </View>
+                <MaterialIcons
+                  name={volume === 0 ? "volume-off" : "volume-up"}
+                  size={24}
+                  color={COLORS.teal}
+                />
+              </View>
+              <View style={styles.volumeRow}>
+                {VOLUME_LEVELS.map((level) => (
+                  <Pressable
+                    key={level}
+                    onPress={() => setVolume(level)}
+                    style={({ pressed }) => [styles.volumeSegment, pressed && styles.pressed]}
+                  >
+                    <View
+                      style={[
+                        styles.volumeBar,
+                        { backgroundColor: volume >= level ? COLORS.teal : COLORS.border },
+                      ]}
+                    />
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.speakerHint}>
+                Звук направлен на основной динамик телефона.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.controlsPanel}>
+              <View style={styles.controlHeader}>
+                <View>
+                  <Text style={styles.sectionLabel}>НАЙТИ РАДИОСТАНЦИЮ</Text>
+                  <Text style={styles.volumeValue}>{visibleStations.length} найдено</Text>
+                </View>
+                <MaterialIcons name="search" size={24} color={COLORS.teal} />
+              </View>
+              <View style={styles.searchInputWrap}>
+                <MaterialIcons name="search" size={18} color={COLORS.muted} />
+                <TextInput
+                  value={stationQuery}
+                  onChangeText={setStationQuery}
+                  placeholder="Название, жанр или страна…"
+                  placeholderTextColor={COLORS.muted}
+                  style={styles.searchInput}
+                  autoCorrect={false}
+                />
+                {!!stationQuery && (
+                  <Pressable onPress={() => setStationQuery("")} hitSlop={8}>
+                    <MaterialIcons name="close" size={18} color={COLORS.muted} />
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          )}
+
+          <View style={styles.pagerDots}>
+            <Pressable
+              onPress={() => setControlPage(0)}
+              style={[styles.pagerDot, controlPage === 0 && styles.pagerDotActive]}
+            />
+            <Pressable
+              onPress={() => setControlPage(1)}
+              style={[styles.pagerDot, controlPage === 1 && styles.pagerDotActive]}
+            />
+          </View>
+        </View>
+
+        {/* ===== Таймер сна ===== */}
+        <View style={styles.sleepPanel}>
+          <View style={styles.controlHeader}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <MaterialIcons name="bedtime" size={18} color={COLORS.teal} />
+              <Text style={styles.sectionLabel}>ТАЙМЕР СНА</Text>
+            </View>
+            <Text style={styles.sleepValue}>
+              {sleepMinutes === 0 ? "ВЫКЛ" : formatClock(sleepRemaining)}
+            </Text>
+          </View>
+          <View style={styles.sleepRow}>
+            {SLEEP_TIMER_OPTIONS.map((m) => (
+              <Pressable
+                key={m}
+                onPress={() => setSleepMinutes(m)}
+                style={({ pressed }) => [
+                  styles.sleepChip,
+                  sleepMinutes === m && styles.sleepChipActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[styles.sleepChipText, sleepMinutes === m && styles.sleepChipTextActive]}
+                >
+                  {m === 0 ? "выкл" : `${m}м`}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        {/* ===== Каталог (3 страницы свайпом) ===== */}
         <View style={styles.catalogPager} {...catalogPanHandlers}>
           <View style={styles.swipeHint}>
             <Text style={styles.swipeHintText}>
-              {catalogPage === 0 ? "КАТАЛОГ СТАНЦИЙ" : catalogPage === 1 ? "СТАНЦИИ ПО СТРАНАМ" : "ИЗБРАННЫЕ СТАНЦИИ"}
+              {catalogPage === 0
+                ? "КАТАЛОГ СТАНЦИЙ"
+                : catalogPage === 1
+                ? "СТАНЦИИ ПО СТРАНАМ"
+                : "ИЗБРАННЫЕ СТАНЦИИ"}
             </Text>
             <Text style={styles.swipeHintArrow}>←  свайп  →</Text>
           </View>
 
-        <View style={styles.controlsPanel}>
-          <View style={styles.controlHeader}>
+          <View style={styles.catalogHeader}>
             <View>
-              <Text style={styles.sectionLabel}>ГРОМКОСТЬ</Text>
-              <Text style={styles.volumeValue}>{Math.round(volume * 100)}%</Text>
+              <Text style={styles.sectionLabel}>КАТАЛОГ</Text>
+              <Text style={styles.catalogTitle}>Выбери волну</Text>
             </View>
-            <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={COLORS.teal} />
-          </View>
-          <View style={styles.volumeRow}>
-            {VOLUME_LEVELS.map((level) => (
+            <View style={styles.filterRow}>
               <Pressable
-                key={level}
-                accessibilityRole="button"
-                accessibilityLabel={`Громкость ${Math.round(level * 100)} процентов`}
-                onPress={() => setVolume(level)}
-                style={({ pressed }) => [styles.volumeSegment, pressed && styles.pressed]}
+                onPress={() => {
+                  changeCatalogPage(1);
+                  openStationDirectory();
+                }}
+                style={[styles.addStationButton, catalogPage === 1 && styles.filterButtonActive]}
               >
-                <View
-                  style={[
-                    styles.volumeBar,
-                    { backgroundColor: volume >= level ? COLORS.teal : COLORS.border },
-                  ]}
-                />
+                <MaterialIcons name="public" size={16} color={COLORS.teal} />
               </Pressable>
-            ))}
-          </View>
-          <Text style={styles.speakerHint}>Звук направлен на основной динамик телефона.</Text>
-        </View>
-
-
-        <View style={styles.catalogHeader}>
-          <View>
-            <Text style={styles.sectionLabel}>КАТАЛОГ</Text>
-            <Text style={styles.catalogTitle}>Выбери волну</Text>
-          </View>
-          <View style={styles.filterRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Найти радиостанцию по стране"
-              onPress={() => { changeCatalogPage(1); openStationDirectory(); }}
-              style={[styles.addStationButton, catalogPage === 1 && styles.filterButtonActive]}
-            >
-              <MaterialIcons name="public" size={16} color={COLORS.teal} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Добавить свою радиостанцию"
-              onPress={() => { changeCatalogPage(0); setIsAddFormOpen((open) => !open); }}
-              style={[styles.addStationButton, isAddFormOpen && styles.filterButtonActive]}
-            >
-              <MaterialIcons name="add" size={16} color={COLORS.teal} />
-            </Pressable>
-            {(["all", "favorites"] as Filter[]).map((item) => (
               <Pressable
-                key={item}
-                onPress={() => changeCatalogPage(item === "favorites" ? 2 : 0)}
-                style={[styles.filterButton, catalogPage === (item === "favorites" ? 2 : 0) && styles.filterButtonActive]}
+                onPress={() => {
+                  changeCatalogPage(0);
+                  setIsAddFormOpen((o) => !o);
+                }}
+                style={[styles.addStationButton, isAddFormOpen && styles.filterButtonActive]}
               >
-                <Text style={[styles.filterText, filter === item && styles.filterTextActive]}>
-                  {item === "all" ? "Все" : "Избранное"}
-                </Text>
+                <MaterialIcons name="add" size={16} color={COLORS.teal} />
               </Pressable>
-            ))}
-          </View>
-        </View>
-
-        {isDirectoryOpen && (
-          <View style={styles.directoryCard}>
-            <View style={styles.directoryHeader}>
-              <View>
-                <Text style={styles.addStationTitle}>Станции по странам</Text>
-                <Text style={styles.addStationHint}>Выбери страну и добавь доступное радио</Text>
-              </View>
-              <Pressable onPress={() => setIsDirectoryOpen(false)} hitSlop={8}>
-                <MaterialIcons name="close" size={21} color={COLORS.muted} />
-              </Pressable>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.countryFilters}>
-              {visibleDirectoryCountries.map((country) => (
+              {(["all", "favorites"] as Filter[]).map((item) => (
                 <Pressable
-                  key={`${country.countrycode}-${country.name}`}
-                  onPress={() => void selectDirectoryCountry(country)}
-                  style={[styles.countryFilterButton, directoryCountry?.name === country.name && styles.countryFilterButtonActive]}
+                  key={item}
+                  onPress={() => changeCatalogPage(item === "favorites" ? 2 : 0)}
+                  style={[
+                    styles.filterButton,
+                    catalogPage === (item === "favorites" ? 2 : 0) && styles.filterButtonActive,
+                  ]}
                 >
-                  <Text style={styles.countryFilterFlag}>{countryCodeToFlag(country.countrycode)}</Text>
-                  <Text style={[styles.countryFilterText, directoryCountry?.name === country.name && styles.countryFilterTextActive]}>
-                    {country.name}
+                  <Text style={[styles.filterText, filter === item && styles.filterTextActive]}>
+                    {item === "all" ? "Все" : "Избранное"}
                   </Text>
                 </Pressable>
               ))}
-            </ScrollView>
-            <TextInput
-              value={directoryCountryQuery}
-              onChangeText={setDirectoryCountryQuery}
-              placeholder="Найти страну…"
-              placeholderTextColor={COLORS.muted}
-              style={styles.directorySearchInput}
-            />
-            {directoryCountry && directoryStations.length > 0 && (
+            </View>
+          </View>
+
+          {isDirectoryOpen && (
+            <View style={styles.directoryCard}>
+              <View style={styles.directoryHeader}>
+                <View>
+                  <Text style={styles.addStationTitle}>Станции по странам</Text>
+                  <Text style={styles.addStationHint}>Выбери страну и добавь доступное радио</Text>
+                </View>
+                <Pressable onPress={() => setIsDirectoryOpen(false)} hitSlop={8}>
+                  <MaterialIcons name="close" size={21} color={COLORS.muted} />
+                </Pressable>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.countryFilters}
+              >
+                {visibleDirectoryCountries.map((c) => (
+                  <Pressable
+                    key={`${c.countrycode}-${c.name}`}
+                    onPress={() => void selectDirectoryCountry(c)}
+                    style={[
+                      styles.countryFilterButton,
+                      directoryCountry?.name === c.name && styles.countryFilterButtonActive,
+                    ]}
+                  >
+                    <Text style={styles.countryFilterFlag}>{countryCodeToFlag(c.countrycode)}</Text>
+                    <Text
+                      style={[
+                        styles.countryFilterText,
+                        directoryCountry?.name === c.name && styles.countryFilterTextActive,
+                      ]}
+                    >
+                      {c.name}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
               <TextInput
-                value={directoryStationQuery}
-                onChangeText={setDirectoryStationQuery}
-                placeholder={`Найти станцию в стране «${directoryCountry.name}»…`}
+                value={directoryCountryQuery}
+                onChangeText={setDirectoryCountryQuery}
+                placeholder="Найти страну…"
                 placeholderTextColor={COLORS.muted}
                 style={styles.directorySearchInput}
               />
-            )}
-            {isDirectoryLoading && <Text style={styles.stationFormMessage}>Загружаю доступные станции…</Text>}
-            {!!directoryMessage && <Text style={styles.stationFormMessage}>{directoryMessage}</Text>}
-            {visibleDirectoryStations.map((station) => {
-              const stationId = `directory-${station.stationuuid}`;
-              const alreadyAdded = customStations.some((item) => item.id === stationId);
-              return (
-                <View key={station.stationuuid} style={styles.directoryStationRow}>
-                  <View style={styles.directoryStationInfo}>
-                    <Text numberOfLines={1} style={styles.directoryStationName}>{station.name}</Text>
-                    <Text numberOfLines={1} style={styles.stationRowMeta}>
-                      {station.codec || "поток"}{station.bitrate ? ` · ${station.bitrate} kbps` : ""}
-                    </Text>
+              {directoryCountry && directoryStations.length > 0 && (
+                <TextInput
+                  value={directoryStationQuery}
+                  onChangeText={setDirectoryStationQuery}
+                  placeholder={`Найти станцию в «${directoryCountry.name}»…`}
+                  placeholderTextColor={COLORS.muted}
+                  style={styles.directorySearchInput}
+                />
+              )}
+              {isDirectoryLoading && (
+                <Text style={styles.stationFormMessage}>Загружаю доступные станции…</Text>
+              )}
+              {!!directoryMessage && (
+                <Text style={styles.stationFormMessage}>{directoryMessage}</Text>
+              )}
+              {visibleDirectoryStations.map((s) => {
+                const stationId = `directory-${s.stationuuid}`;
+                const already = customStations.some((i) => i.id === stationId);
+                return (
+                  <View key={s.stationuuid} style={styles.directoryStationRow}>
+                    <View style={styles.directoryStationInfo}>
+                      <Text numberOfLines={1} style={styles.directoryStationName}>
+                        {s.name}
+                      </Text>
+                      <Text numberOfLines={1} style={styles.stationRowMeta}>
+                        {s.codec || "поток"}
+                        {s.bitrate ? ` · ${s.bitrate} kbps` : ""}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => void addDirectoryStation(s)}
+                      disabled={already || checkingDirectoryStation !== null}
+                      style={[
+                        styles.directoryAddButton,
+                        (already || checkingDirectoryStation !== null) && styles.disabledButton,
+                      ]}
+                    >
+                      <MaterialIcons
+                        name={
+                          already
+                            ? "check"
+                            : checkingDirectoryStation === s.stationuuid
+                            ? "hourglass-top"
+                            : "add"
+                        }
+                        size={18}
+                        color={COLORS.background}
+                      />
+                      <Text style={styles.directoryAddText}>
+                        {already
+                          ? "ДОБАВЛЕНО"
+                          : checkingDirectoryStation === s.stationuuid
+                          ? "ПРОВЕРКА…"
+                          : "ДОБАВИТЬ"}
+                      </Text>
+                    </Pressable>
                   </View>
-                  <Pressable
-                    onPress={() => void addDirectoryStation(station)}
-                    disabled={alreadyAdded || checkingDirectoryStation !== null}
-                    style={[styles.directoryAddButton, (alreadyAdded || checkingDirectoryStation !== null) && styles.disabledButton]}
-                  >
-                    <MaterialIcons name={alreadyAdded ? "check" : checkingDirectoryStation === station.stationuuid ? "hourglass-top" : "add"} size={18} color={COLORS.background} />
-                    <Text style={styles.directoryAddText}>{alreadyAdded ? "ДОБАВЛЕНО" : checkingDirectoryStation === station.stationuuid ? "ПРОВЕРКА…" : "ДОБАВИТЬ"}</Text>
-                  </Pressable>
-                </View>
-              );
-            })}
-          </View>
-        )}
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.countryFilters}>
-          {countryOptions.map((country) => {
-            const countryStation = [...RADIO_STATIONS, ...customStations].find((station) => station.country === country);
-            return (
-              <Pressable
-                key={country}
-                onPress={() => setCountryFilter(country)}
-                style={[styles.countryFilterButton, countryFilter === country && styles.countryFilterButtonActive]}
-              >
-                {country !== "Все страны" && <Text style={styles.countryFilterFlag}>{countryStation?.countryFlag ?? "🌐"}</Text>}
-                <Text style={[styles.countryFilterText, countryFilter === country && styles.countryFilterTextActive]}>
-                  {country}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {isAddFormOpen && (
-          <View style={styles.addStationCard}>
-            <Text style={styles.addStationTitle}>Добавить свою волну</Text>
-            <Text style={styles.addStationHint}>Поток проверится перед сохранением</Text>
-            <TextInput
-              value={newStationName}
-              onChangeText={setNewStationName}
-              placeholder="Название радио"
-              placeholderTextColor={COLORS.muted}
-              style={styles.stationInput}
-            />
-            <View style={styles.stationInputRow}>
-              <TextInput
-                value={newStationCountry}
-                onChangeText={setNewStationCountry}
-                placeholder="Страна, например Греция"
-                placeholderTextColor={COLORS.muted}
-                style={[styles.stationInput, styles.stationCountryInput]}
-              />
-              <TextInput
-                value={newStationFlag}
-                onChangeText={setNewStationFlag}
-                placeholder="🇬🇷"
-                placeholderTextColor={COLORS.muted}
-                style={[styles.stationInput, styles.stationFlagInput]}
-                maxLength={4}
-              />
+                );
+              })}
             </View>
-            <TextInput
-              value={newStationUrl}
-              onChangeText={setNewStationUrl}
-              placeholder="https://... поток MP3/AAC"
-              placeholderTextColor={COLORS.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={styles.stationInput}
-            />
-            <View style={styles.addStationActions}>
-              <Pressable onPress={resetStationForm} style={styles.cancelButton}>
-                <Text style={styles.cancelButtonText}>Отмена</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => void addCustomStation()}
-                disabled={isCheckingStation}
-                style={[styles.saveStationButton, isCheckingStation && styles.disabledButton]}
-              >
-                <MaterialIcons name="wifi" size={17} color={COLORS.background} />
-                <Text style={styles.saveStationButtonText}>{isCheckingStation ? "ПРОВЕРКА…" : "ПРОВЕРИТЬ И ДОБАВИТЬ"}</Text>
-              </Pressable>
-            </View>
-            {!!stationFormMessage && <Text style={styles.stationFormMessage}>{stationFormMessage}</Text>}
-          </View>
-        )}
+          )}
 
-        <View style={styles.stationList}>
-          {visibleStations.length === 0 ? (
-            <View style={styles.emptyState}>
-              <MaterialIcons name="star-border" size={24} color={COLORS.muted} />
-              <Text style={styles.emptyText}>Добавь станции в избранное, чтобы увидеть их здесь.</Text>
-            </View>
-          ) : (
-            visibleStations.map((station) => {
-              const isSelected = station.id === selectedStation.id;
-              const isFavorite = favorites.includes(station.id);
-              const canDelete = true;
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.countryFilters}
+          >
+            {countryOptions.map((country) => {
+              const cs = [...RADIO_STATIONS, ...customStations].find((s) => s.country === country);
               return (
                 <Pressable
-                  key={station.id}
-                  onPress={() => selectStation(station)}
-                  style={({ pressed }) => [
-                    styles.stationRow,
-                    isSelected && styles.stationRowSelected,
-                    pressed && styles.pressed,
+                  key={country}
+                  onPress={() => setCountryFilter(country)}
+                  style={[
+                    styles.countryFilterButton,
+                    countryFilter === country && styles.countryFilterButtonActive,
                   ]}
                 >
-                  <View style={[styles.stationAvatar, { borderColor: station.accent }]}>
-                    <Text style={[styles.stationAvatarText, { color: station.accent }]}>{station.shortName}</Text>
-                  </View>
-                  <View style={styles.stationInfo}>
-                    <Text style={styles.stationRowName}>{station.name}</Text>
-                    <Text style={styles.stationRowMeta}>{station.genre}  ·  {station.location}</Text>
-                  </View>
-                  <Text style={styles.stationFlag} accessibilityLabel={`Страна: ${station.countryFlag}`}>
-                    {station.countryFlag}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={isFavorite ? `Удалить ${station.name} из избранного` : `Добавить ${station.name} в избранное`}
-                    hitSlop={10}
-                    onPress={() => toggleFavorite(station.id)}
-                    style={styles.favoriteButton}
+                  {country !== "Все страны" && (
+                    <Text style={styles.countryFilterFlag}>{cs?.countryFlag ?? "🌐"}</Text>
+                  )}
+                  <Text
+                    style={[
+                      styles.countryFilterText,
+                      countryFilter === country && styles.countryFilterTextActive,
+                    ]}
                   >
-                    <MaterialIcons
-                      name={isFavorite ? "star" : "star-border"}
-                      size={24}
-                      color={isFavorite ? COLORS.teal : COLORS.muted}
-                    />
-                  </Pressable>
-                  {canDelete && (
+                    {country}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {isAddFormOpen && (
+            <View style={styles.addStationCard}>
+              <Text style={styles.addStationTitle}>Добавить свою волну</Text>
+              <Text style={styles.addStationHint}>Поток проверится перед сохранением</Text>
+              <TextInput
+                value={newStationName}
+                onChangeText={setNewStationName}
+                placeholder="Название радио"
+                placeholderTextColor={COLORS.muted}
+                style={styles.stationInput}
+              />
+              <View style={styles.stationInputRow}>
+                <TextInput
+                  value={newStationCountry}
+                  onChangeText={setNewStationCountry}
+                  placeholder="Страна"
+                  placeholderTextColor={COLORS.muted}
+                  style={[styles.stationInput, styles.stationCountryInput]}
+                />
+                <TextInput
+                  value={newStationFlag}
+                  onChangeText={setNewStationFlag}
+                  placeholder="🇬🇷"
+                  placeholderTextColor={COLORS.muted}
+                  style={[styles.stationInput, styles.stationFlagInput]}
+                  maxLength={4}
+                />
+              </View>
+              <TextInput
+                value={newStationUrl}
+                onChangeText={setNewStationUrl}
+                placeholder="https://... поток MP3/AAC"
+                placeholderTextColor={COLORS.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                style={styles.stationInput}
+              />
+              <View style={styles.addStationActions}>
+                <Pressable onPress={resetStationForm} style={styles.cancelButton}>
+                  <Text style={styles.cancelButtonText}>Отмена</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void addCustomStation()}
+                  disabled={isCheckingStation}
+                  style={[styles.saveStationButton, isCheckingStation && styles.disabledButton]}
+                >
+                  <MaterialIcons name="wifi" size={17} color={COLORS.background} />
+                  <Text style={styles.saveStationButtonText}>
+                    {isCheckingStation ? "ПРОВЕРКА…" : "ПРОВЕРИТЬ И ДОБАВИТЬ"}
+                  </Text>
+                </Pressable>
+              </View>
+              {!!stationFormMessage && (
+                <Text style={styles.stationFormMessage}>{stationFormMessage}</Text>
+              )}
+            </View>
+          )}
+
+          <View style={styles.stationList}>
+            {visibleStations.length === 0 ? (
+              <View style={styles.emptyState}>
+                <MaterialIcons name="search-off" size={24} color={COLORS.muted} />
+                <Text style={styles.emptyText}>
+                  {stationQuery
+                    ? `По запросу «${stationQuery}» ничего не найдено.`
+                    : "Добавь станции в избранное, чтобы увидеть их здесь."}
+                </Text>
+              </View>
+            ) : (
+              visibleStations.map((station) => {
+                const isSelected = station.id === selectedStation.id;
+                const isFavorite = favorites.includes(station.id);
+                return (
+                  <Pressable
+                    key={station.id}
+                    onPress={() => selectStation(station)}
+                    style={({ pressed }) => [
+                      styles.stationRow,
+                      isSelected && styles.stationRowSelected,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={[styles.stationAvatar, { borderColor: station.accent }]}>
+                      <Text style={[styles.stationAvatarText, { color: station.accent }]}>
+                        {station.shortName}
+                      </Text>
+                    </View>
+                    <View style={styles.stationInfo}>
+                      <Text style={styles.stationRowName}>{station.name}</Text>
+                      <Text style={styles.stationRowMeta}>
+                        {station.genre}  ·  {station.location}
+                      </Text>
+                    </View>
+                    <Text style={styles.stationFlag}>{station.countryFlag}</Text>
                     <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Удалить станцию ${station.name}`}
                       hitSlop={10}
-                      onPress={(event) => {
-                        event.stopPropagation();
+                      onPress={() => toggleFavorite(station.id)}
+                      style={styles.favoriteButton}
+                    >
+                      <MaterialIcons
+                        name={isFavorite ? "star" : "star-border"}
+                        size={24}
+                        color={isFavorite ? COLORS.teal : COLORS.muted}
+                      />
+                    </Pressable>
+                    <Pressable
+                      hitSlop={10}
+                      onPress={(e) => {
+                        e.stopPropagation();
                         void deleteStation(station);
                       }}
                       style={styles.deleteStationButton}
                     >
                       <MaterialIcons name="delete-outline" size={21} color={COLORS.danger} />
                     </Pressable>
-                  )}
-                  {isSelected && <View style={styles.selectedMark} />}
-                </Pressable>
-              );
-            })
-          )}
+                    {isSelected && <View style={styles.selectedMark} />}
+                  </Pressable>
+                );
+              })
+            )}
+          </View>
+
+          <View style={styles.catalogPageDots}>
+            {[0, 1, 2].map((p) => (
+              <View key={p} style={[styles.pagerDot, catalogPage === p && styles.pagerDotActive]} />
+            ))}
+          </View>
         </View>
 
-        </View>
-
-        <Text style={styles.footerNote}>Интернет-радио · нужен мобильный интернет или Wi‑Fi</Text>
+        <Text style={styles.footerNote}>
+          Интернет-радио · нужен мобильный интернет или Wi‑Fi
+        </Text>
       </ScrollView>
     </ScreenContainer>
   );
@@ -973,28 +1351,6 @@ const styles = StyleSheet.create({
     paddingTop: 18,
     paddingBottom: 34,
     gap: 18,
-  },
-  catalogPager: {
-    gap: 12,
-  },
-  swipeHint: {
-    minHeight: 25,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 2,
-  },
-  swipeHintText: {
-    color: COLORS.muted,
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 1.3,
-  },
-  swipeHintArrow: {
-    color: COLORS.teal,
-    fontSize: 10,
-    fontWeight: "800",
-    letterSpacing: 0.8,
   },
   header: {
     flexDirection: "row",
@@ -1033,6 +1389,8 @@ const styles = StyleSheet.create({
   liveTextActive: {
     color: COLORS.danger,
   },
+
+  /* ===== Hero / экран воспроизведения ===== */
   heroCard: {
     backgroundColor: COLORS.panel,
     borderRadius: 26,
@@ -1044,14 +1402,15 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 10 },
     elevation: 6,
+    overflow: "hidden",
   },
   heroImage: {
     borderRadius: 26,
-    opacity: 0.32,
+    opacity: 0.42,
   },
   heroOverlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: "rgba(8, 27, 51, 0.76)",
+    backgroundColor: "rgba(8, 27, 51, 0.72)",
     borderRadius: 26,
   },
   heroTopRow: {
@@ -1080,32 +1439,40 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: 0.8,
   },
+
+  /* визуализация */
+  vizWrap: {
+    marginTop: 20,
+    marginBottom: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  vizGlow: {
+    position: "absolute",
+    left: "15%",
+    right: "15%",
+    top: "50%",
+    height: 2,
+    borderRadius: 2,
+    backgroundColor: COLORS.border,
+    opacity: 0.6,
+  },
+  vizGlowActive: {
+    backgroundColor: COLORS.teal,
+    opacity: 0.9,
+    shadowColor: COLORS.teal,
+    shadowOpacity: 1,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 6,
+  },
   waveRow: {
     height: 62,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginTop: 22,
-    marginBottom: 18,
-    position: "relative",
-  },
-  waveGlow: {
-    position: "absolute",
-    left: "18%",
-    right: "18%",
-    height: 2,
-    borderRadius: 2,
-    backgroundColor: COLORS.border,
-    opacity: 0.7,
-  },
-  waveGlowActive: {
-    backgroundColor: COLORS.teal,
-    opacity: 0.85,
-    shadowColor: COLORS.teal,
-    shadowOpacity: 0.9,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 5,
+    width: "100%",
   },
   waveBar: {
     width: 3,
@@ -1119,6 +1486,30 @@ const styles = StyleSheet.create({
     shadowRadius: 5,
     shadowOffset: { width: 0, height: 0 },
     elevation: 3,
+  },
+  secondaryWaveRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    marginTop: 8,
+    height: 20,
+  },
+  secondaryBar: {
+    width: 3,
+    height: 18,
+    borderRadius: 2,
+  },
+
+  nowPlaying: {
+    marginTop: 4,
+  },
+  nowPlayingLabel: {
+    color: COLORS.teal,
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1.6,
+    marginBottom: 6,
   },
   stationName: {
     color: COLORS.text,
@@ -1135,55 +1526,63 @@ const styles = StyleSheet.create({
   },
   description: {
     color: COLORS.muted,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: 11,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 8,
     maxWidth: 320,
   },
-  playButton: {
-    minHeight: 58,
-    marginTop: 20,
-    borderRadius: 18,
-    backgroundColor: COLORS.teal,
+
+  /* transport */
+  transport: {
+    marginTop: 18,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 9,
+    gap: 22,
   },
-  playButtonText: {
-    color: COLORS.background,
-    fontSize: 14,
-    fontWeight: "900",
-    letterSpacing: 0.7,
-  },
-  recordQuickButton: {
-    minHeight: 46,
-    marginTop: 9,
-    borderRadius: 15,
-    backgroundColor: "rgba(8, 27, 51, 0.72)",
+  transportSmall: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     borderWidth: 1,
-    borderColor: COLORS.danger,
+    borderColor: COLORS.border,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(8, 27, 51, 0.55)",
+  },
+  playButton: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: COLORS.teal,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: COLORS.teal,
+    shadowOpacity: 0.5,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
+  },
+
+  bufferingRow: {
+    marginTop: 12,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 7,
+    gap: 8,
   },
-  recordQuickButtonActive: {
-    backgroundColor: "#7A2944",
+  bufferingDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 8,
+    backgroundColor: COLORS.teal,
   },
-  recordQuickText: {
-    color: COLORS.text,
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 0.7,
-  },
-  recordingHint: {
+  bufferingText: {
     color: COLORS.tealSoft,
-    fontSize: 10,
-    lineHeight: 15,
-    marginTop: 8,
-    textAlign: "center",
+    fontSize: 11,
+    fontWeight: "700",
   },
+
   errorText: {
     color: COLORS.danger,
     fontSize: 12,
@@ -1191,13 +1590,57 @@ const styles = StyleSheet.create({
     marginTop: 12,
     textAlign: "center",
   },
-  controlsPanel: {
+
+  /* FAB записи — круглая, справа снизу */
+  recordFab: {
+    position: "absolute",
+    right: 14,
+    bottom: 14,
+    alignItems: "center",
+    gap: 4,
+  },
+  recordFabActive: {
+    shadowColor: COLORS.danger,
+    shadowOpacity: 0.7,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 6,
+  },
+  recordFabInner: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: "rgba(8, 27, 51, 0.9)",
+    borderWidth: 1.5,
+    borderColor: COLORS.danger,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  recordTimer: {
+    color: COLORS.danger,
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 0.8,
+  },
+  recordingHint: {
+    color: COLORS.tealSoft,
+    fontSize: 10,
+    lineHeight: 15,
+    textAlign: "center",
+  },
+
+  /* ===== Панель громкость ↔ поиск ===== */
+  controlPager: {
     borderRadius: 20,
     backgroundColor: "#0A2340",
     borderWidth: 1,
     borderColor: COLORS.border,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+  controlsPanel: {
+    paddingVertical: 4,
   },
   controlHeader: {
     flexDirection: "row",
@@ -1221,7 +1664,7 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     gap: 7,
     height: 34,
-    marginTop: 4,
+    marginTop: 8,
   },
   volumeSegment: {
     flex: 1,
@@ -1236,6 +1679,110 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     fontSize: 11,
     marginTop: 10,
+  },
+  searchInputWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    marginTop: 10,
+  },
+  searchInput: {
+    flex: 1,
+    color: COLORS.text,
+    fontSize: 13,
+  },
+  pagerDots: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 8,
+  },
+  pagerDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 6,
+    backgroundColor: COLORS.border,
+  },
+  pagerDotActive: {
+    backgroundColor: COLORS.teal,
+    width: 18,
+  },
+  swipeHint: {
+    minHeight: 25,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 2,
+  },
+  swipeHintText: {
+    color: COLORS.muted,
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 1.3,
+  },
+  swipeHintArrow: {
+    color: COLORS.teal,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+
+  /* ===== Таймер сна ===== */
+  sleepPanel: {
+    borderRadius: 20,
+    backgroundColor: "#0A2340",
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  sleepValue: {
+    color: COLORS.text,
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  sleepRow: {
+    flexDirection: "row",
+    gap: 7,
+    marginTop: 10,
+  },
+  sleepChip: {
+    flex: 1,
+    minHeight: 34,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sleepChipActive: {
+    backgroundColor: COLORS.panelRaised,
+    borderColor: COLORS.teal,
+  },
+  sleepChipText: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  sleepChipTextActive: {
+    color: COLORS.tealSoft,
+  },
+
+  /* ===== Каталог ===== */
+  catalogPager: {
+    gap: 12,
+  },
+  catalogPageDots: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 4,
   },
   catalogHeader: {
     flexDirection: "row",
@@ -1293,9 +1840,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingTop: 8,
   },
-  directoryStationInfo: {
-    flex: 1,
-  },
+  directoryStationInfo: { flex: 1 },
   directoryStationName: {
     color: COLORS.text,
     fontSize: 12,
@@ -1340,9 +1885,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     fontSize: 12,
   },
-  stationCountryInput: {
-    flex: 1,
-  },
+  stationCountryInput: { flex: 1 },
   stationFlagInput: {
     width: 58,
     textAlign: "center",
@@ -1378,9 +1921,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 5,
   },
-  disabledButton: {
-    opacity: 0.55,
-  },
+  disabledButton: { opacity: 0.55 },
   saveStationButtonText: {
     color: COLORS.background,
     fontSize: 10,
@@ -1438,20 +1979,14 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.panelRaised,
     borderColor: COLORS.teal,
   },
-  countryFilterFlag: {
-    fontSize: 16,
-  },
+  countryFilterFlag: { fontSize: 16 },
   countryFilterText: {
     color: COLORS.muted,
     fontSize: 11,
     fontWeight: "700",
   },
-  countryFilterTextActive: {
-    color: COLORS.tealSoft,
-  },
-  stationList: {
-    gap: 9,
-  },
+  countryFilterTextActive: { color: COLORS.tealSoft },
+  stationList: { gap: 9 },
   stationRow: {
     minHeight: 72,
     borderRadius: 18,
@@ -1480,9 +2015,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "900",
   },
-  stationInfo: {
-    flex: 1,
-  },
+  stationInfo: { flex: 1 },
   stationRowName: {
     color: COLORS.text,
     fontSize: 15,
@@ -1497,9 +2030,7 @@ const styles = StyleSheet.create({
     fontSize: 21,
     marginHorizontal: 2,
   },
-  favoriteButton: {
-    padding: 6,
-  },
+  favoriteButton: { padding: 6 },
   deleteStationButton: {
     padding: 6,
     marginLeft: -5,
@@ -1533,7 +2064,5 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 3,
   },
-  pressed: {
-    opacity: 0.76,
-  },
+  pressed: { opacity: 0.76 },
 });
