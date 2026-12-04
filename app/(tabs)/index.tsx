@@ -326,10 +326,7 @@ export default function HomeScreen() {
 
   // Таймер записи
   useEffect(() => {
-    if (!isRecording) {
-      setRecordingSeconds(0);
-      return;
-    }
+    if (!isRecording) return;
     const timer = setInterval(() => setRecordingSeconds((v) => v + 1), 1000);
     return () => clearInterval(timer);
   }, [isRecording]);
@@ -454,16 +451,13 @@ export default function HomeScreen() {
 
   // Таймер сна
   useEffect(() => {
-    if (sleepMinutes === 0) {
-      setSleepRemaining(0);
-      return;
-    }
-    setSleepRemaining(sleepMinutes * 60);
+    if (sleepMinutes === 0) return;
     const timer = setInterval(() => {
       setSleepRemaining((prev) => {
         if (prev <= 1) {
           player.pause();
           setSleepMinutes(0);
+          setSleepRemaining(0);
           return 0;
         }
         return prev - 1;
@@ -547,6 +541,7 @@ export default function HomeScreen() {
         setRecordingMessage("Запись сохранена в разделе «Записи»");
       } else {
         await recorder.startRecording(selectedStation.streamUrl, selectedStation.name);
+        setRecordingSeconds(0);
         setIsRecording(true);
         setRecordingMessage("Идёт цифровая запись эфира");
       }
@@ -556,6 +551,11 @@ export default function HomeScreen() {
   };
 
   const toggleMute = () => setVolume((v) => (v === 0 ? 1.2 : 0));
+
+  const setSleepTimer = (minutes: number) => {
+    setSleepMinutes(minutes);
+    setSleepRemaining(minutes * 60);
+  };
 
   const resetStationForm = () => {
     setNewStationName("");
@@ -998,7 +998,7 @@ export default function HomeScreen() {
             {SLEEP_TIMER_OPTIONS.map((m) => (
               <Pressable
                 key={m}
-                onPress={() => setSleepMinutes(m)}
+                onPress={() => setSleepTimer(m)}
                 style={({ pressed }) => [
                   styles.sleepChip,
                   sleepMinutes === m && styles.sleepChipActive,
