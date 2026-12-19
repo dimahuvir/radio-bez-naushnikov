@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
-  Easing,
   PanResponder,
   Pressable,
   ScrollView,
@@ -10,6 +9,7 @@ import {
   TextInput,
   View,
   ImageBackground,
+  PermissionsAndroid,
 } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -22,7 +22,7 @@ import {
 
 import { RADIO_STATIONS, type RadioStation } from "@/constants/stations";
 import { ScreenContainer } from "@/components/screen-container";
-import { getRadioRecorder } from "@/modules/radio-recorder";
+import { getVoiceControl, getVoiceEvents, type VoiceErrorEvent, type VoiceResultEvent } from "@/modules/voice-control";
 
 const COLORS = {
   background: "#081B33",
@@ -130,15 +130,12 @@ export default function HomeScreen() {
   const [checkingDirectoryStation, setCheckingDirectoryStation] = useState<string | null>(null);
   const [directoryCountryQuery, setDirectoryCountryQuery] = useState("");
   const [directoryStationQuery, setDirectoryStationQuery] = useState("");
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingMessage, setRecordingMessage] = useState("");
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [liveListenerCount, setLiveListenerCount] = useState<number | null>(null);
   const [catalogPage, setCatalogPage] = useState(0);
-  const [controlPage, setControlPage] = useState(0); // 0 = громкость, 1 = поиск
-  const [stationQuery, setStationQuery] = useState("");
   const [sleepMinutes, setSleepMinutes] = useState<number>(0);
   const [sleepRemaining, setSleepRemaining] = useState(0);
+  const [voiceState, setVoiceState] = useState<"idle" | "listening" | "speaking" | "processing">("idle");
+  const [voiceMessage, setVoiceMessage] = useState("Скажи по-английски: play music или stop music");
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const waveAnimations = useMemo(
@@ -238,7 +235,6 @@ export default function HomeScreen() {
   }, [player, selectedStation]);
 
   const visibleStations = useMemo(() => {
-    const q = stationQuery.trim().toLowerCase();
     return [...RADIO_STATIONS, ...customStations]
       .filter((s) => !hiddenStationIds.includes(s.id))
       .filter((s) =>
@@ -246,15 +242,8 @@ export default function HomeScreen() {
       )
       .filter(
         (s) => countryFilter === "Все страны" || s.country === countryFilter,
-      )
-      .filter((s) =>
-        q.length === 0
-          ? true
-          : s.name.toLowerCase().includes(q) ||
-            s.genre.toLowerCase().includes(q) ||
-            (s.location ?? "").toLowerCase().includes(q),
       );
-  }, [countryFilter, customStations, favorites, filter, hiddenStationIds, stationQuery]);
+  }, [countryFilter, customStations, favorites, filter, hiddenStationIds]);
 
   const countryOptions = useMemo(() => {
     const countries = [...RADIO_STATIONS, ...customStations]
@@ -293,69 +282,12 @@ export default function HomeScreen() {
     [catalogPage, changeCatalogPage],
   );
 
-  // ===== Свайп по панели громкость ↔ поиск =====
-  const controlPanHandlers = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_, g) =>
-          Math.abs(g.dx) > Math.abs(g.dy) && Math.abs(g.dx) > 14,
-        onPanResponderRelease: (_, g) => {
-          if (g.dx < -40) setControlPage(1);
-          if (g.dx > 40) setControlPage(0);
-        },
-      }).panHandlers,
-    [],
-  );
-
   const visibleDirectoryCountries = directoryCountries.filter((c) =>
     c.name.toLowerCase().includes(directoryCountryQuery.trim().toLowerCase()),
   );
   const visibleDirectoryStations = directoryStations.filter((s) =>
     s.name.toLowerCase().includes(directoryStationQuery.trim().toLowerCase()),
   );
-
-  useEffect(() => {
-    const timer = setInterval(async () => {
-      const recorder = getRadioRecorder();
-      if (!recorder) return;
-      const next = await recorder.getStatus();
-      setIsRecording(next.recording);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Таймер записи
-  useEffect(() => {
-    if (!isRecording) return;
-    const timer = setInterval(() => setRecordingSeconds((v) => v + 1), 1000);
-    return () => clearInterval(timer);
-  }, [isRecording]);
-
-  // Пульсация FAB при записи
-  useEffect(() => {
-    if (!isRecording) {
-      pulseAnim.setValue(1);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.18,
-          duration: 650,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 650,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [isRecording, pulseAnim]);
 
   // Онлайн-слушатели
   useEffect(() => {
@@ -504,15 +436,68 @@ export default function HomeScreen() {
     player.play();
   };
 
-  const startPlayback = () => {
+  const startPlayback = useCallback(() => {
     if (!isPlaying) {
       player.replace(selectedStation.streamUrl);
       setPlayerVolume(player, getStationVolume(selectedStation, volume));
       player.play();
     }
-  };
+  }, [isPlaying, player, selectedStation, volume]);
 
-  const stopPlayback = () => player.pause();
+  const stopPlayback = useCallback(() => player.pause(), [player]);
+
+  useEffect(() => {
+    const events = getVoiceEvents();
+    if (!events) return;
+    const resultSubscription = events.addListener("onVoiceResult", (event: VoiceResultEvent) => {
+      const command = event.text.trim().toLowerCase();
+      if (/(^|\s)(play|start|resume)(\s|$)/.test(command) || command.includes("play music") || command.includes("start radio")) {
+        startPlayback();
+        setVoiceMessage(`Команда распознана: ${event.text}`);
+      } else if (/(^|\s)(stop|pause)(\s|$)/.test(command) || command.includes("stop music") || command.includes("pause music")) {
+        stopPlayback();
+        setVoiceMessage(`Команда распознана: ${event.text}`);
+      } else {
+        setVoiceMessage(`Неизвестная команда: ${event.text}`);
+      }
+      setVoiceState("idle");
+    });
+    const errorSubscription = events.addListener("onVoiceError", (event: VoiceErrorEvent) => {
+      setVoiceState("idle");
+      setVoiceMessage(event.message);
+    });
+    const stateSubscription = events.addListener("onVoiceState", (event) => setVoiceState(event.state));
+    return () => {
+      resultSubscription.remove();
+      errorSubscription.remove();
+      stateSubscription.remove();
+    };
+  }, [startPlayback, stopPlayback]);
+
+  const startVoiceListening = async () => {
+    const voice = getVoiceControl();
+    if (!voice) {
+      setVoiceMessage("Голосовое управление доступно в Android APK");
+      return;
+    }
+    const permission = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
+      title: "Голосовое управление радио",
+      message: "Разреши микрофон, чтобы сказать play music или stop music.",
+      buttonPositive: "Разрешить",
+      buttonNegative: "Отмена",
+    });
+    if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+      setVoiceMessage("Нужно разрешение на микрофон");
+      return;
+    }
+    setVoiceMessage("Слушаю английскую команду…");
+    try {
+      await voice.startListening("en-US");
+    } catch (error) {
+      setVoiceState("idle");
+      setVoiceMessage(error instanceof Error ? error.message : "Не удалось запустить голосовое управление");
+    }
+  };
 
   const playNextStation = () => {
     if (visibleStations.length === 0) return;
@@ -526,28 +511,6 @@ export default function HomeScreen() {
     const idx = visibleStations.findIndex((s) => s.id === selectedStation.id);
     const prev = visibleStations[(idx - 1 + visibleStations.length) % visibleStations.length];
     selectStation(prev);
-  };
-
-  const toggleRecording = async () => {
-    const recorder = getRadioRecorder();
-    if (!recorder) {
-      setRecordingMessage("Запись доступна в автономном Android APK");
-      return;
-    }
-    try {
-      if (isRecording) {
-        await recorder.stopRecording();
-        setIsRecording(false);
-        setRecordingMessage("Запись сохранена в разделе «Записи»");
-      } else {
-        await recorder.startRecording(selectedStation.streamUrl, selectedStation.name);
-        setRecordingSeconds(0);
-        setIsRecording(true);
-        setRecordingMessage("Идёт цифровая запись эфира");
-      }
-    } catch (error) {
-      setRecordingMessage(error instanceof Error ? error.message : "Не удалось изменить запись");
-    }
   };
 
   const toggleMute = () => setVolume((v) => (v === 0 ? 1.2 : 0));
@@ -871,116 +834,53 @@ export default function HomeScreen() {
             </Text>
           )}
 
-          {/* FAB записи — круглая, справа снизу */}
-          <Animated.View
-            style={[
-              styles.recordFab,
-              isRecording && styles.recordFabActive,
-              { transform: [{ scale: pulseAnim }] },
-            ]}
-          >
-            <Pressable
-              onPress={() => void toggleRecording()}
-              accessibilityRole="button"
-              accessibilityLabel={isRecording ? "Остановить запись" : "Начать запись"}
-              style={({ pressed }) => [styles.recordFabInner, pressed && styles.pressed]}
-            >
-              <MaterialIcons
-                name={isRecording ? "stop" : "fiber-manual-record"}
-                size={22}
-                color={isRecording ? COLORS.text : COLORS.danger}
-              />
-            </Pressable>
-            {isRecording && (
-              <Text style={styles.recordTimer}>{formatClock(recordingSeconds)}</Text>
-            )}
-          </Animated.View>
         </ImageBackground>
 
-        {!!recordingMessage && <Text style={styles.recordingHint}>{recordingMessage}</Text>}
-
-        {/* ===== Панель громкость ↔ поиск ===== */}
-        <View style={styles.controlPager} {...controlPanHandlers}>
+        {/* ===== Панель громкости ===== */}
+        <View style={styles.controlPager}>
           <View style={styles.swipeHint}>
-            <Text style={styles.swipeHintText}>
-              {controlPage === 0 ? "ГРОМКОСТЬ" : "ПОИСК СТАНЦИЙ"}
-            </Text>
-            <Text style={styles.swipeHintArrow}>
-              {controlPage === 0 ? "поиск  →" : "←  громкость"}
-            </Text>
+            <Text style={styles.swipeHintText}>ГРОМКОСТЬ</Text>
+            <Text style={styles.swipeHintArrow}>УПРАВЛЕНИЕ ЭФИРОМ</Text>
           </View>
-
-          {controlPage === 0 ? (
-            <View style={styles.controlsPanel}>
-              <View style={styles.controlHeader}>
-                <View>
-                  <Text style={styles.sectionLabel}>УРОВЕНЬ ЗВУКА</Text>
-                  <Text style={styles.volumeValue}>{Math.round(volume * 100)}%</Text>
-                </View>
-                <MaterialIcons
-                  name={volume === 0 ? "volume-off" : "volume-up"}
-                  size={24}
-                  color={COLORS.teal}
-                />
+          <View style={styles.controlsPanel}>
+            <View style={styles.controlHeader}>
+              <View>
+                <Text style={styles.sectionLabel}>УРОВЕНЬ ЗВУКА</Text>
+                <Text style={styles.volumeValue}>{Math.round(volume * 100)}%</Text>
               </View>
-              <View style={styles.volumeRow}>
-                {VOLUME_LEVELS.map((level) => (
-                  <Pressable
-                    key={level}
-                    onPress={() => setVolume(level)}
-                    style={({ pressed }) => [styles.volumeSegment, pressed && styles.pressed]}
-                  >
-                    <View
-                      style={[
-                        styles.volumeBar,
-                        { backgroundColor: volume >= level ? COLORS.teal : COLORS.border },
-                      ]}
-                    />
-                  </Pressable>
-                ))}
-              </View>
-              <Text style={styles.speakerHint}>
-                Звук направлен на основной динамик телефона.
-              </Text>
+              <MaterialIcons name={volume === 0 ? "volume-off" : "volume-up"} size={24} color={COLORS.teal} />
             </View>
-          ) : (
-            <View style={styles.controlsPanel}>
-              <View style={styles.controlHeader}>
-                <View>
-                  <Text style={styles.sectionLabel}>НАЙТИ РАДИОСТАНЦИЮ</Text>
-                  <Text style={styles.volumeValue}>{visibleStations.length} найдено</Text>
-                </View>
-                <MaterialIcons name="search" size={24} color={COLORS.teal} />
-              </View>
-              <View style={styles.searchInputWrap}>
-                <MaterialIcons name="search" size={18} color={COLORS.muted} />
-                <TextInput
-                  value={stationQuery}
-                  onChangeText={setStationQuery}
-                  placeholder="Название, жанр или страна…"
-                  placeholderTextColor={COLORS.muted}
-                  style={styles.searchInput}
-                  autoCorrect={false}
-                />
-                {!!stationQuery && (
-                  <Pressable onPress={() => setStationQuery("")} hitSlop={8}>
-                    <MaterialIcons name="close" size={18} color={COLORS.muted} />
-                  </Pressable>
-                )}
+            <View style={styles.volumeRow}>
+              {VOLUME_LEVELS.map((level) => (
+                <Pressable key={level} onPress={() => setVolume(level)} style={({ pressed }) => [styles.volumeSegment, pressed && styles.pressed]}>
+                  <View style={[styles.volumeBar, { backgroundColor: volume >= level ? COLORS.teal : COLORS.border }]} />
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.speakerHint}>Звук направлен на основной динамик телефона.</Text>
+          </View>
+        </View>
+
+        <View style={styles.voicePanel}>
+          <View style={styles.controlHeader}>
+            <View style={styles.voiceTitleRow}>
+              <MaterialIcons name="mic" size={18} color={voiceState === "idle" ? COLORS.teal : COLORS.danger} />
+              <View>
+                <Text style={styles.sectionLabel}>ГОЛОСОВОЕ УПРАВЛЕНИЕ</Text>
+                <Text style={styles.voiceTitle}>{voiceState === "idle" ? "English commands" : voiceState.toUpperCase()}</Text>
               </View>
             </View>
-          )}
-
-          <View style={styles.pagerDots}>
             <Pressable
-              onPress={() => setControlPage(0)}
-              style={[styles.pagerDot, controlPage === 0 && styles.pagerDotActive]}
-            />
-            <Pressable
-              onPress={() => setControlPage(1)}
-              style={[styles.pagerDot, controlPage === 1 && styles.pagerDotActive]}
-            />
+              accessibilityRole="button"
+              accessibilityLabel="Слушать английскую голосовую команду"
+              onPress={() => void startVoiceListening()}
+              style={({ pressed }) => [styles.voiceButton, voiceState !== "idle" && styles.voiceButtonActive, pressed && styles.pressed]}
+            >
+              <MaterialIcons name={voiceState === "idle" ? "mic" : "hearing"} size={18} color={COLORS.background} />
+              <Text style={styles.voiceButtonText}>VOICE</Text>
+            </Pressable>
           </View>
+          <Text style={styles.voiceHint}>{voiceMessage}</Text>
         </View>
 
         {/* ===== Таймер сна ===== */}
@@ -1270,11 +1170,7 @@ export default function HomeScreen() {
             {visibleStations.length === 0 ? (
               <View style={styles.emptyState}>
                 <MaterialIcons name="search-off" size={24} color={COLORS.muted} />
-                <Text style={styles.emptyText}>
-                  {stationQuery
-                    ? `По запросу «${stationQuery}» ничего не найдено.`
-                    : "Добавь станции в избранное, чтобы увидеть их здесь."}
-                </Text>
+                <Text style={styles.emptyText}>Добавь станции в избранное, чтобы увидеть их здесь.</Text>
               </View>
             ) : (
               visibleStations.map((station) => {
@@ -1731,6 +1627,52 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 0.8,
+  },
+
+  voicePanel: {
+    borderRadius: 20,
+    backgroundColor: "#0A2340",
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  voiceTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  voiceTitle: {
+    color: COLORS.text,
+    fontSize: 13,
+    fontWeight: "800",
+    marginTop: 2,
+  },
+  voiceButton: {
+    minWidth: 82,
+    height: 38,
+    borderRadius: 13,
+    backgroundColor: COLORS.teal,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 11,
+  },
+  voiceButtonActive: {
+    backgroundColor: COLORS.danger,
+  },
+  voiceButtonText: {
+    color: COLORS.background,
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 0.8,
+  },
+  voiceHint: {
+    color: COLORS.muted,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 10,
   },
 
   /* ===== Таймер сна ===== */

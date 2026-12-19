@@ -9,6 +9,7 @@ type IconSymbolName =
   | "house.fill"
   | "radio.fill"
   | "folder.fill"
+  | "magnifyingglass"
   | "paperplane.fill"
   | "chevron.left.forwardslash.chevron.right"
   | "chevron.right";
@@ -17,6 +18,7 @@ const MAPPING = {
   "house.fill": "home",
   "radio.fill": "radio",
   "folder.fill": "folder",
+  magnifyingglass: "search",
   "paperplane.fill": "send",
   "chevron.left.forwardslash.chevron.right": "code",
   "chevron.right": "chevron-right",
